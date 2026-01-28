@@ -4,6 +4,8 @@
 
 #include "konki_core.hpp"
 
+#include <stdlib.h>
+
 namespace konki {
 
 static uint8_t clamp_u8(uint32_t v, uint32_t lo, uint32_t hi)
@@ -18,13 +20,59 @@ static uint32_t u32_min(uint32_t a, uint32_t b)
     return (a < b) ? a : b;
 }
 
+static konki_rgb8_t hsv_to_rgb(uint16_t hue_deg, uint8_t sat, uint8_t val)
+{
+    hue_deg = (uint16_t)(hue_deg % 360);
+    const uint32_t region = hue_deg / 60; // 0..5
+    const uint32_t rem = hue_deg % 60;    // 0..59
+
+    const uint32_t p = ((uint32_t)val * (255 - sat)) / 255;
+    const uint32_t q = ((uint32_t)val * (255 - ((uint32_t)sat * rem) / 60)) / 255;
+    const uint32_t t = ((uint32_t)val * (255 - ((uint32_t)sat * (60 - rem)) / 60)) / 255;
+
+    uint32_t r = 0;
+    uint32_t g = 0;
+    uint32_t b = 0;
+    switch (region) {
+        case 0: r = val; g = t;   b = p;   break;
+        case 1: r = q;   g = val; b = p;   break;
+        case 2: r = p;   g = val; b = t;   break;
+        case 3: r = p;   g = q;   b = val; break;
+        case 4: r = t;   g = p;   b = val; break;
+        case 5: r = val; g = p;   b = q;   break;
+        default: r = val; g = p; b = q; break;
+    }
+
+    const konki_rgb8_t out = {
+        .r = (uint8_t)r,
+        .g = (uint8_t)g,
+        .b = (uint8_t)b,
+    };
+    return out;
+}
+
+Core::~Core()
+{
+    if (frame_ != nullptr) {
+        free(frame_);
+        frame_ = nullptr;
+    }
+    frame_capacity_ = 0;
+}
+
 void Core::init(const konki_platform_caps_t& caps)
 {
     caps_ = caps;
 
-    // Sensible defaults for Gate 1; real defaults will be refined in core/settings.
+    // Allocate frame buffer once (capacity == physical strip length).
+    frame_capacity_ = caps_.led_count_physical;
+    if (frame_capacity_ != 0) {
+        frame_ = (konki_rgb8_t*)calloc(frame_capacity_, sizeof(konki_rgb8_t));
+    }
+
+    // Defaults for MVP (Gate 3): simple rainbow with a global brightness limiter.
     settings_.led_count = (caps_.led_count_physical != 0) ? caps_.led_count_physical : 0;
-    settings_.max_brightness_pct = 100;
+    settings_.max_brightness_pct = 30; // safe default
     settings_.mode = ModeId::Rainbow;
     settings_.forward_axis = ForwardAxis::Y;
     settings_.forward_sign = 1;
@@ -37,7 +85,34 @@ void Core::tick(uint32_t now_ms, uint32_t dt_ms)
     (void)now_ms;
     (void)dt_ms;
 
-    // Skeleton: effects/motion/settings will be implemented in later steps.
+    if (frame_ == nullptr) {
+        return;
+    }
+
+    clamp_settings_();
+    const uint32_t n = settings_.led_count;
+    if (n == 0) {
+        return;
+    }
+
+    // Effects (Stage 3 MVP): static + rainbow.
+    switch (settings_.mode) {
+        case ModeId::Static:
+            render_static_(n);
+            break;
+        case ModeId::Rainbow:
+            render_rainbow_(n);
+            break;
+        default:
+            // Other modes will be added later; for now fallback to rainbow.
+            render_rainbow_(n);
+            break;
+    }
+
+    apply_max_brightness_(n);
+
+    // Output frame via platform (platform will also clamp to physical length and clear tail).
+    (void)konki_platform_led_write_frame(frame_, n);
 }
 
 uint32_t Core::settings_revision() const
@@ -59,6 +134,42 @@ void Core::clamp_settings_()
     settings_.max_brightness_pct = clamp_u8(settings_.max_brightness_pct, 0, 100);
     if (settings_.forward_sign != 1 && settings_.forward_sign != -1) {
         settings_.forward_sign = 1;
+    }
+}
+
+void Core::render_static_(uint32_t n)
+{
+    // MVP default static color (can be made configurable later).
+    const konki_rgb8_t c = {.r = 255, .g = 255, .b = 255};
+    for (uint32_t i = 0; i < n; i++) {
+        frame_[i] = c;
+    }
+}
+
+void Core::render_rainbow_(uint32_t n)
+{
+    // Simple rainbow gradient; hue shifts over time.
+    for (uint32_t i = 0; i < n; i++) {
+        const uint16_t hue = (uint16_t)((rainbow_base_hue_ + (i * 360U) / n) % 360U);
+        frame_[i] = hsv_to_rgb(hue, 255, 255);
+    }
+
+    rainbow_base_hue_ = (uint16_t)((rainbow_base_hue_ + 3) % 360);
+}
+
+void Core::apply_max_brightness_(uint32_t n)
+{
+    const uint8_t br = settings_.max_brightness_pct; // already clamped 0..100
+    if (br >= 100) {
+        return;
+    }
+
+    for (uint32_t i = 0; i < n; i++) {
+        konki_rgb8_t c = frame_[i];
+        c.r = (uint8_t)(((uint32_t)c.r * br + 50) / 100);
+        c.g = (uint8_t)(((uint32_t)c.g * br + 50) / 100);
+        c.b = (uint8_t)(((uint32_t)c.b * br + 50) / 100);
+        frame_[i] = c;
     }
 }
 

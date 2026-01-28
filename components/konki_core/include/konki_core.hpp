@@ -72,6 +72,8 @@ enum class ApplyStatus : uint8_t {
 
 class Core final {
 public:
+    ~Core();
+
     void init(const konki_platform_caps_t& caps);
     void tick(uint32_t now_ms, uint32_t dt_ms);
 
@@ -84,7 +86,18 @@ private:
     user_settings_t settings_{};
     uint32_t settings_revision_ = 0;
 
+    // Frame buffer (RGB) owned by core; capacity == led_count_physical.
+    konki_rgb8_t* frame_ = nullptr;
+    uint32_t frame_capacity_ = 0;
+
+    // Effect state (MVP)
+    uint16_t rainbow_base_hue_ = 0; // 0..359
+
     void clamp_settings_();
+
+    void render_static_(uint32_t n);
+    void render_rainbow_(uint32_t n);
+    void apply_max_brightness_(uint32_t n);
 };
 
 } // namespace konki
