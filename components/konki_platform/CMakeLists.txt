@@ -5,6 +5,7 @@ idf_component_register(
         "include"
     PRIV_REQUIRES
         driver
+        freertos
         esp_timer
         log
         espressif__led_strip

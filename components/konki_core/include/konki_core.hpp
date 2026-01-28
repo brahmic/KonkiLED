@@ -70,6 +70,14 @@ enum class ApplyStatus : uint8_t {
     Invalid = 2,
 };
 
+// --- Motion metrics (Stage 4) ---
+
+typedef struct {
+    float activity;       // 0..1
+    bool is_stationary;   // true if stable / low motion
+    float a_forward_g;    // forward acceleration (g), gravity removed (approx.)
+} motion_metrics_t;
+
 class Core final {
 public:
     ~Core();
@@ -80,6 +88,9 @@ public:
     uint32_t settings_revision() const;
     user_settings_t settings_snapshot() const;
     ApplyStatus apply_command(const settings_command_t& cmd);
+
+    void on_imu_sample(const konki_imu_sample_t& sample);
+    motion_metrics_t motion_snapshot() const;
 
 private:
     konki_platform_caps_t caps_{};
@@ -92,6 +103,17 @@ private:
 
     // Effect state (MVP)
     uint16_t rainbow_base_hue_ = 0; // 0..359
+
+    // Motion state (Stage 4)
+    uint32_t last_imu_ms_ = 0;
+    float g_est_x_ = 0.0f;
+    float g_est_y_ = 0.0f;
+    float g_est_z_ = 1.0f;
+    float activity_ = 0.0f;
+    bool is_stationary_ = true;
+    float a_forward_g_ = 0.0f;
+    uint32_t stationary_hold_ms_ = 0;
+    uint32_t moving_hold_ms_ = 0;
 
     void clamp_settings_();
 

@@ -9,6 +9,9 @@
 #include <inttypes.h>
 #include <string.h>
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -32,6 +35,7 @@ static mpu6050_handle_t s_mpu = NULL;
 static bool s_i2c_inited = false;
 static uint32_t s_last_led_err_log_ms = 0;
 static uint32_t s_last_imu_err_log_ms = 0;
+static uint32_t s_last_imu_init_attempt_ms = 0;
 
 static bool is_gpio_valid(int gpio_num)
 {
@@ -86,8 +90,10 @@ static mpu6050_gyro_fs_t map_gyro_fs(konki_mpu_gyro_fs_t fs)
 
 static void caps_recompute_(void)
 {
-    s_caps.led_count_physical = (s_strip != NULL) ? s_cfg.led_count_physical : 0;
-    s_caps.has_imu = (s_mpu != NULL);
+    // Capabilities describe "what is expected/present", not "what is currently working".
+    // Runtime errors (e.g. I2C glitches) should not flip capabilities on/off.
+    s_caps.led_count_physical = s_cfg.led_count_physical;
+    s_caps.has_imu = is_gpio_valid(s_cfg.i2c_sda_gpio) && is_gpio_valid(s_cfg.i2c_scl_gpio);
     s_caps.has_button = false; // not implemented yet
 }
 
@@ -196,43 +202,81 @@ static void imu_init_(void)
         return;
     }
 
-    const uint8_t addr = s_cfg.mpu_i2c_addr ? s_cfg.mpu_i2c_addr : MPU6050_I2C_ADDRESS;
-    s_mpu = mpu6050_create((i2c_port_t)s_cfg.i2c_port, addr);
-    if (s_mpu == NULL) {
-        ESP_LOGE(TAG, "mpu6050_create failed");
+    // `mpu_i2c_addr` is the I2C address (7-bit): typically 0x68 or 0x69.
+    // If user misconfigures it, we still try auto-detect 0x68/0x69 for robustness.
+    uint8_t addrs[2] = {0};
+    uint32_t addr_count = 0;
+    if (s_cfg.mpu_i2c_addr == 0) {
+        addrs[0] = 0x68;
+        addrs[1] = 0x69;
+        addr_count = 2;
+    } else if (s_cfg.mpu_i2c_addr == 0x68 || s_cfg.mpu_i2c_addr == 0x69) {
+        addrs[0] = s_cfg.mpu_i2c_addr;
+        addr_count = 1;
+    } else {
+        ESP_LOGW(TAG, "mpu_i2c_addr=0x%02X looks wrong (expected 0x68/0x69); trying 0x68 and 0x69",
+                 (unsigned)s_cfg.mpu_i2c_addr);
+        addrs[0] = 0x68;
+        addrs[1] = 0x69;
+        addr_count = 2;
+    }
+
+    for (uint32_t idx = 0; idx < addr_count; idx++) {
+        const uint8_t addr = addrs[idx];
+        mpu6050_handle_t cand = mpu6050_create((i2c_port_t)s_cfg.i2c_port, addr);
+        if (cand == NULL) {
+            continue;
+        }
+
+        // Some modules need a short time after power-up/reset before responding.
+        vTaskDelay(pdMS_TO_TICKS(10));
+
+        esp_err_t err = ESP_FAIL;
+        for (int attempt = 0; attempt < 5; attempt++) {
+            err = mpu6050_wake_up(cand);
+            if (err == ESP_OK) {
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "mpu wake_up failed at addr=0x%02X: %s", (unsigned)addr, esp_err_to_name(err));
+            mpu6050_delete(cand);
+            continue;
+        }
+
+        err = mpu6050_config(cand, map_acce_fs(s_cfg.mpu_acce_fs), map_gyro_fs(s_cfg.mpu_gyro_fs));
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "mpu config failed at addr=0x%02X: %s", (unsigned)addr, esp_err_to_name(err));
+            mpu6050_delete(cand);
+            continue;
+        }
+
+        uint8_t who = 0;
+        err = mpu6050_get_deviceid(cand, &who);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "mpu get_deviceid failed at addr=0x%02X: %s", (unsigned)addr, esp_err_to_name(err));
+            mpu6050_delete(cand);
+            continue;
+        }
+
+        // Note:
+        // - MPU6050 обычно возвращает WHO_AM_I = 0x68
+        // - MPU6500/MPU9250 и некоторые "MPU6050" клоны возвращают WHO_AM_I = 0x70
+        // Для MVP принимаем оба значения, т.к. базовые регистры accel/gyro/temp совместимы для наших нужд.
+        if (who != 0x68 && who != 0x70) {
+            ESP_LOGE(TAG, "mpu WHO_AM_I mismatch at addr=0x%02X: 0x%02X (expected 0x68 or 0x70)",
+                     (unsigned)addr, (unsigned)who);
+            mpu6050_delete(cand);
+            continue;
+        }
+
+        s_mpu = cand;
+        ESP_LOGI(TAG, "imu ok: addr=0x%02X WHO_AM_I=0x%02X", (unsigned)addr, (unsigned)who);
         return;
     }
 
-    esp_err_t err = mpu6050_wake_up(s_mpu);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "mpu6050_wake_up failed: %s", esp_err_to_name(err));
-        imu_deinit_();
-        return;
-    }
-
-    err = mpu6050_config(s_mpu, map_acce_fs(s_cfg.mpu_acce_fs), map_gyro_fs(s_cfg.mpu_gyro_fs));
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "mpu6050_config failed: %s", esp_err_to_name(err));
-        imu_deinit_();
-        return;
-    }
-
-    uint8_t who = 0;
-    err = mpu6050_get_deviceid(s_mpu, &who);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "mpu6050_get_deviceid failed: %s", esp_err_to_name(err));
-        imu_deinit_();
-        return;
-    }
-    // Note:
-    // - MPU6050 обычно возвращает WHO_AM_I = 0x68
-    // - MPU6500/MPU9250 и некоторые "MPU6050" клоны возвращают WHO_AM_I = 0x70
-    // Для MVP принимаем оба значения, т.к. базовые регистры accel/gyro/temp совместимы для наших нужд.
-    if (who != 0x68 && who != 0x70) {
-        ESP_LOGE(TAG, "mpu WHO_AM_I mismatch: 0x%02X (expected 0x68 or 0x70)", who);
-        imu_deinit_();
-        return;
-    }
+    ESP_LOGE(TAG, "imu init failed: no device at addr candidates");
 }
 
 konki_platform_status_t konki_platform_init(const konki_board_config_t* cfg)
@@ -336,11 +380,22 @@ bool konki_platform_imu_read_sample(konki_imu_sample_t* out_sample)
     if (!s_inited) {
         return false;
     }
-    if (s_mpu == NULL) {
-        return false;
-    }
     if (out_sample == NULL) {
         return false;
+    }
+
+    if (s_mpu == NULL) {
+        // If IMU didn't come up at boot (power-up timing, wrong addr, etc.),
+        // retry init with a low frequency to avoid stalling the whole app.
+        const uint32_t now_ms = konki_platform_now_ms();
+        if (now_ms - s_last_imu_init_attempt_ms >= 1000) {
+            s_last_imu_init_attempt_ms = now_ms;
+            ESP_LOGW(TAG, "imu not ready, retry init...");
+            imu_init_();
+        }
+        if (s_mpu == NULL) {
+            return false;
+        }
     }
 
     mpu6050_acce_value_t acce = {0};
