@@ -10,6 +10,7 @@
 ## Публичные входы/выходы
 - `app_main` (entry point) запускает `platform_init`, инициализирует `core`, запускает циклы.
   - В MVP `app_main` задаёт `BoardConfig` (technical) и стартовые `UserSettings`.
+  - `app` является **single-writer** для `UserSettings` и применяет изменения через единый Settings API (`.docs/contracts/settings_api.md`).
 
 ## Тайминги (ориентир)
 - loop эффекта: 30–60 FPS

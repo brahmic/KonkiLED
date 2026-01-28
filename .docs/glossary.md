@@ -18,3 +18,6 @@
 
 - **Motion metrics**: метрики движения (activity, stationary, a_forward и т.п.), которые `core` вычисляет из данных MPU6050 для динамичных режимов.
 
+- **SettingsCommand**: команда изменения пользовательских настроек (из UI: кнопка/веб и т.п.), которая применяется единым Settings API.
+- **Settings API**: единая точка применения/чтения `UserSettings` (см. `.docs/contracts/settings_api.md`).
+
