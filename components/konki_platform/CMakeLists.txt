@@ -4,6 +4,10 @@ idf_component_register(
     INCLUDE_DIRS
         "include"
     PRIV_REQUIRES
+        driver
         esp_timer
+        log
+        espressif__led_strip
+        espressif__mpu6050
 )
 
