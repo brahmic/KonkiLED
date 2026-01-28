@@ -1,0 +1,91 @@
+/*
+ * KonkiLED core (C++) public entry point.
+ *
+ * The core must not include ESP-IDF headers. It talks to hardware only via
+ * the C-ABI contract from `konki_platform.h`.
+ */
+
+#pragma once
+
+#include <stdint.h>
+
+#include "konki_platform.h"
+
+namespace konki {
+
+// --- Settings & commands (Gate 1 "commands" API) ---
+
+enum class ModeId : uint8_t {
+    Static = 0,
+    ColorCycle = 1,
+    Rainbow = 2,
+    DynamicDirection = 3,
+    DynamicSpeed = 4,
+    DynamicBrightnessUp = 5,
+    DynamicBrightnessDown = 6,
+};
+
+enum class ForwardAxis : uint8_t {
+    X = 0,
+    Y = 1,
+    Z = 2,
+};
+
+typedef struct {
+    uint32_t led_count;          // logical (<= physical)
+    uint8_t max_brightness_pct;  // 0..100 (global limiter)
+    ModeId mode;
+    ForwardAxis forward_axis;    // for motion service (later)
+    int8_t forward_sign;         // +1 or -1
+} user_settings_t;
+
+enum class SettingsCommandType : uint8_t {
+    SetMode = 0,
+    SetMaxBrightnessPct = 1,
+    SetLedCount = 2,
+    SetForwardAxis = 3,
+    SetForwardSign = 4,
+};
+
+typedef struct {
+    SettingsCommandType type;
+
+    // For SetMode
+    ModeId mode;
+
+    // For SetMaxBrightnessPct
+    uint8_t max_brightness_pct;
+
+    // For SetLedCount
+    uint32_t led_count;
+
+    // For SetForwardAxis / SetForwardSign
+    ForwardAxis forward_axis;
+    int8_t forward_sign;
+} settings_command_t;
+
+enum class ApplyStatus : uint8_t {
+    Applied = 0,
+    NoChange = 1,
+    Invalid = 2,
+};
+
+class Core final {
+public:
+    void init(const konki_platform_caps_t& caps);
+    void tick(uint32_t now_ms, uint32_t dt_ms);
+
+    uint32_t settings_revision() const;
+    user_settings_t settings_snapshot() const;
+    ApplyStatus apply_command(const settings_command_t& cmd);
+
+private:
+    konki_platform_caps_t caps_{};
+    user_settings_t settings_{};
+    uint32_t settings_revision_ = 0;
+
+    void clamp_settings_();
+};
+
+} // namespace konki
+

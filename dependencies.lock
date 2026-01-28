@@ -9,13 +9,24 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 3.0.2
+  espressif/mpu6050:
+    component_hash: 3370b55e3c1337c0a80c8cd833bf48c0ba61cf9f7d226856ae88abb61eba1d67
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.2.1
   idf:
     source:
       type: idf
     version: 5.5.2
 direct_dependencies:
 - espressif/led_strip
+- espressif/mpu6050
 - idf
-manifest_hash: 66f0d1a5019d1277f845b61ed7ecd51b2f8a000d6fb5b32b40131928bf590fba
+manifest_hash: 030b7562a868fbd7db5aba2937872d6c64b54dbde872229db108e8b7034eab18
 target: esp32c3
 version: 2.0.0

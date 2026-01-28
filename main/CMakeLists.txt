@@ -1,6 +1,11 @@
-idf_component_register(SRCS
-                       "hello_world_main.c"
-                       "ws2812.c"
-                       PRIV_REQUIRES spi_flash
-                       REQUIRES led_strip
-                       INCLUDE_DIRS "")
+idf_component_register(
+    SRCS
+        "app_main.cpp"
+    PRIV_REQUIRES
+        konki_core
+        konki_platform
+        freertos
+        log
+    INCLUDE_DIRS
+        ""
+)
