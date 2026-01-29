@@ -1,0 +1,5 @@
+dependencies:
+  idf:
+    version: '>=4.1.0'
+  espressif/led_strip: "^3.0.2"
+  espressif/mpu6050: "^1.2.0"
