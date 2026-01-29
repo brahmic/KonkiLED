@@ -83,7 +83,7 @@ typedef struct {
     int i2c_sda_gpio;
     int i2c_scl_gpio;
     uint32_t i2c_freq_hz; // 100000 or 400000
-    uint8_t mpu_i2c_addr; // 0x68 or 0x69
+    uint8_t mpu_i2c_addr; // 0 (auto) or 0x68/0x69 (AD0=GND/VCC)
     konki_mpu_acce_fs_t mpu_acce_fs;
     konki_mpu_gyro_fs_t mpu_gyro_fs;
     int mpu_int_gpio; // -1 if not used

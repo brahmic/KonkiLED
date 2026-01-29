@@ -76,7 +76,7 @@ extern "C" void app_main(void)
     // MVP defaults for Stage 3: rainbow + global max brightness limiter.
     konki::settings_command_t cmd = {};
     cmd.type = konki::SettingsCommandType::SetMode;
-    cmd.mode = konki::ModeId::Rainbow;
+    cmd.mode = konki::ModeId::DynamicSpeed ;
     (void)core.apply_command(cmd);
 
     cmd = {};

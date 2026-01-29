@@ -33,7 +33,7 @@ enum class ForwardAxis : uint8_t {
 
 typedef struct {
     uint32_t led_count;          // logical (<= physical)
-    uint8_t max_brightness_pct;  // 0..100 (global limiter)
+    uint8_t max_brightness_pct;  // 0..100 (global max brightness cap for any mode)
     ModeId mode;
     ForwardAxis forward_axis;    // for motion service (later)
     int8_t forward_sign;         // +1 or -1
@@ -114,12 +114,17 @@ private:
     float a_forward_g_ = 0.0f;
     uint32_t stationary_hold_ms_ = 0;
     uint32_t moving_hold_ms_ = 0;
+    float v_forward_est_ = 0.0f; // crude forward "quasi-velocity" estimate for dynamic modes (arbitrary units)
+    float v_forward_disp_ = 0.0f; // smoothed display value for dynamic modes ([-1..1] after normalization)
 
     void clamp_settings_();
 
     void render_static_(uint32_t n);
     void render_rainbow_(uint32_t n);
-    void apply_max_brightness_(uint32_t n);
+    void render_dynamic_direction_(uint32_t n, uint32_t dt_ms);
+    void render_dynamic_speed_(uint32_t n, uint32_t dt_ms);
+    uint8_t render_dynamic_brightness_(uint32_t n, bool invert);
+    void apply_max_brightness_(uint32_t n, uint8_t mode_brightness_pct);
 };
 
 } // namespace konki
