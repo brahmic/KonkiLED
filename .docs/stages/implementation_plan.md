@@ -76,12 +76,15 @@
 
 - `core/settings`:
   - `led_count` (логический, ограничивается физическим)
-  - `max_brightness` (лимитер)
+  - `max_brightness_pct` (**глобальный максимум яркости**, cap для любых режимов)
+  - параметры режимов (минимально‑достаточные для UI; см. `../contracts/settings.md`):
+    - у каждого режима может быть свой `brightness_pct` (а итог = `min(mode_brightness, max_brightness_pct)`)
+    - для динамических режимов — “человеческая” `sensitivity_pct` (один ползунок, чтобы поведение масштабировалось под пользователя)
 - `core/effects`:
   - минимально 2 режима: `static`, `rainbow`
 - `core/effect_engine`:
   - вычисляет кадр
-  - применяет `max_brightness`
+  - применяет глобальный cap яркости: `effective = min(mode_brightness, max_brightness_pct)`
   - отдаёт кадр в `platform_led_write_frame`
 - `app`:
   - запускает эффект‑цикл 30–60 FPS
@@ -113,6 +116,20 @@
 3) Яркость ↑ с интенсивностью (min/max + цвет).
 4) Яркость ↓ с интенсивностью (инверсия).
 
+Параметры (MVP, чтобы потом без боли подключить UI):
+- Общая идея: “**1 ползунок = 1 смысл**” (не пачка коэффициентов).
+- Для `DynamicBrightnessUp/Down`:
+  - `color`
+  - `min_brightness_pct`, `max_brightness_pct`
+  - `sensitivity_pct` (как быстро яркость меняется от движения)
+- Для `DynamicSpeed`:
+  - `brightness_pct`
+  - `sensitivity_pct` (масштаб “скорости”, чтобы у ребёнка/взрослого поведение было одинаковым)
+- Для `DynamicDirection`:
+  - `brightness_pct`
+  - `color_forward`, `color_backward`
+  - `sensitivity_pct` (насколько “охотно” переходим в чистый forward/back)
+
 **Gate 5**: все 4 режима работают, без “дребезга” и без падений при кратковременном отсутствии IMU.
 
 ---
@@ -121,6 +138,7 @@
 - обработка ошибок I²C (без reboot/abort)
 - поведение “без IMU” (fallback)
 - предсказуемые дефолты настроек
+- вынести “тюнинг” режимов из кода в `UserSettings` + команды `SettingsCommand` (single-writer), чтобы UI/кнопка могли менять настройки без прямых записей в `core`
 - документация: обновить `layers/*` по фактической реализации
 
 **Gate 6 (MVP done)**: критерии из `stages/stage1_mvp.md` выполнены.

@@ -16,7 +16,7 @@
 ## UserSettings
 Живёт в `core` (и может храниться в NVS позже):
 - `led_count` (логическое, `<= led_count_physical`);
-- `max_brightness` (глобальный лимитер 0..100%);
+- `max_brightness_pct` (глобальный cap 0..100% — максимум яркости для любых режимов);
 - выбранный режим + параметры режима.
 
 ### Дополнение для MVP (чтобы динамичные режимы “сразу работали”)
@@ -26,10 +26,52 @@
 
 Это user‑настройка, потому что зависит от того, как физически закрепили модуль на коньке.
 
+## Параметры режимов (MVP, под будущий UI)
+Принцип: **1 параметр = 1 смысл** (в UI это один ползунок/поле, без “мешка коэффициентов”).
+
+### Общие
+- `brightness_pct` (0..100): желаемая яркость режима. Итог всегда:
+  - `effective_brightness = min(mode_brightness_pct, max_brightness_pct)`
+
+### Static
+- `color` (RGB)
+- `brightness_pct` (опционально; если нет — считаем 100 и ограничиваем `max_brightness_pct`)
+
+### ColorCycle
+- `colors` (для MVP можно начать с 2 цветов)
+- `interval_ms`
+- `brightness_pct`
+
+### Rainbow
+- `speed` (единицы фиксируем позже; важно что это “человеческая скорость”)
+- `brightness_pct`
+
+### Dynamic: общий параметр “чувствительность”
+Чтобы один и тот же режим одинаково работал для разных пользователей (ребёнок/взрослый), вводим:
+- `sensitivity_pct` (0..100): **насколько “охотно” эффект реагирует на движение**
+  - 0 = очень “тупо” (нужно сильнее двигаться, чтобы эффект стал заметным)
+  - 100 = очень “чутко” (малого движения хватает)
+Реализация может использовать этот параметр как нормализацию/масштаб для метрик (`activity`, “скорость” и т.п.).
+
+### DynamicDirection
+- `color_forward` (RGB)
+- `color_backward` (RGB)
+- `brightness_pct`
+- `sensitivity_pct` (масштаб направления/смешивания)
+
+### DynamicSpeed
+- `brightness_pct`
+- `sensitivity_pct` (масштаб “скорости” для карты зелёный→жёлтый→красный)
+
+### DynamicBrightnessUp / DynamicBrightnessDown
+- `color` (RGB)
+- `min_brightness_pct`, `max_brightness_pct`
+- `sensitivity_pct` (как быстро яркость уходит к min/max от движения)
+
 ## Derived (runtime)
 Не хранится:
 - `effective_led_count = min(user_led_count, led_count_physical)`
-- `effective_brightness = min(mode_brightness, max_brightness)`
+- `effective_brightness = min(mode_brightness_pct, max_brightness_pct)`
 
 ## Правила валидации (без фанатизма)
 - клампить 0..100 для яркости;
