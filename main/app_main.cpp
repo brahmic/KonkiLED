@@ -1,10 +1,11 @@
 /*
- * KonkiLED app (composition root) - Stage 3 (core skeleton).
+ * KonkiLED app (composition root) - Этап 3 (скелет core).
  *
- * Pipeline: mode -> frame -> max_brightness limiter -> platform_led_write_frame()
+ * Пайплайн: режим -> кадр -> лимитер max_brightness_pct -> platform_led_write_frame()
  */
 
 #include <inttypes.h>
+#include <stdlib.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -19,11 +20,86 @@ static const char* TAG = "KonkiLED";
 
 static QueueHandle_t s_imu_queue = NULL;
 
+// Временная опция для отладки UX: короткая "вспышка" при переключении режима.
+// Выключить можно, поставив false.
+static constexpr bool kModeSwitchFlashEnabled = true;
+static constexpr uint32_t kModeSwitchFlashMs = 100;
+static constexpr konki_rgb8_t kModeSwitchFlashBaseColor = {255, 0, 0}; // красный
+
+static konki_rgb8_t* s_flash_frame = NULL;
+static uint32_t s_flash_frame_capacity = 0;
+static uint32_t s_flash_until_ms = 0;
+static uint32_t s_flash_led_count = 0;
+static konki_rgb8_t s_flash_color = {255, 0, 0};
+
+static uint8_t clamp_u8(uint32_t v, uint32_t lo, uint32_t hi)
+{
+    if (v < lo) return (uint8_t)lo;
+    if (v > hi) return (uint8_t)hi;
+    return (uint8_t)v;
+}
+
+static konki_rgb8_t scale_rgb_pct(konki_rgb8_t c, uint8_t brightness_pct)
+{
+    const uint8_t br = clamp_u8(brightness_pct, 0, 100);
+    c.r = (uint8_t)(((uint32_t)c.r * br + 50) / 100);
+    c.g = (uint8_t)(((uint32_t)c.g * br + 50) / 100);
+    c.b = (uint8_t)(((uint32_t)c.b * br + 50) / 100);
+    return c;
+}
+
+static void fill_frame(konki_rgb8_t* frame, uint32_t n, konki_rgb8_t c)
+{
+    if (frame == NULL) return;
+    for (uint32_t i = 0; i < n; i++) {
+        frame[i] = c;
+    }
+}
+
+static void render_flash_if_active(uint32_t now_ms)
+{
+    if (!kModeSwitchFlashEnabled) return;
+    if (s_flash_frame == NULL) return;
+    if (s_flash_until_ms == 0) return;
+    if (now_ms >= s_flash_until_ms) {
+        s_flash_until_ms = 0;
+        s_flash_led_count = 0;
+        return;
+    }
+
+    uint32_t n = s_flash_led_count;
+    if (n == 0) {
+        n = s_flash_frame_capacity;
+    }
+    if (n > s_flash_frame_capacity) {
+        n = s_flash_frame_capacity;
+    }
+    if (n == 0) return;
+
+    fill_frame(s_flash_frame, n, s_flash_color);
+    (void)konki_platform_led_write_frame(s_flash_frame, n);
+}
+
+static konki::ModeId next_mode(konki::ModeId m)
+{
+    using M = konki::ModeId;
+    switch (m) {
+        case M::Static: return M::ColorCycle;
+        case M::ColorCycle: return M::Rainbow;
+        case M::Rainbow: return M::DynamicDirection;
+        case M::DynamicDirection: return M::DynamicSpeed;
+        case M::DynamicSpeed: return M::DynamicBrightnessUp;
+        case M::DynamicBrightnessUp: return M::DynamicBrightnessDown;
+        case M::DynamicBrightnessDown: return M::Static;
+        default: return M::Rainbow;
+    }
+}
+
 static void imu_task(void* arg)
 {
     (void)arg;
 
-    // 100–200 Hz is enough for MVP motion metrics.
+    // 100–200 Гц достаточно для motion-метрик в MVP.
     while (true) {
         konki_imu_sample_t s = {};
         if (konki_platform_imu_read_sample(&s)) {
@@ -31,7 +107,7 @@ static void imu_task(void* arg)
                 (void)xQueueOverwrite(s_imu_queue, &s);
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(5)); // 200 Hz
+        vTaskDelay(pdMS_TO_TICKS(5)); // 200 Гц
     }
 }
 
@@ -43,19 +119,19 @@ extern "C" void app_main(void)
         .led_count_physical = 60,
         .led_color_order = KONKI_LED_COLOR_ORDER_GRB,
 
-        // I2C / MPU6050 (recommended pins for ESP32-C3 SuperMini)
+        // I2C / MPU6050 (рекомендуемые пины для ESP32-C3 SuperMini)
         .i2c_port = 0,
         .i2c_sda_gpio = 6,
         .i2c_scl_gpio = 7,
         .i2c_freq_hz = 400000,
-        // I2C address (7-bit): AD0=GND -> 0x68, AD0=VCC -> 0x69
+        // Адрес I2C (7-бит): AD0=GND -> 0x68, AD0=VCC -> 0x69
         .mpu_i2c_addr = 0x68,
         .mpu_acce_fs = KONKI_MPU_ACCE_FS_4G,
         .mpu_gyro_fs = KONKI_MPU_GYRO_FS_500DPS,
         .mpu_int_gpio = -1,
 
-        // Button (MVP default: none)
-        .button_source = KONKI_BUTTON_SOURCE_NONE,
+        // Кнопка (MVP: используем BOOT для тестов переключения режимов)
+        .button_source = KONKI_BUTTON_SOURCE_BOOT,
         .button_gpio = -1,
         .button_active_level = KONKI_BUTTON_ACTIVE_LOW,
     };
@@ -73,7 +149,16 @@ extern "C" void app_main(void)
     konki::Core core;
     core.init(caps);
 
-    // MVP defaults for Stage 3: rainbow + global max brightness limiter.
+    if (kModeSwitchFlashEnabled && caps.led_count_physical != 0) {
+        s_flash_frame_capacity = caps.led_count_physical;
+        s_flash_frame = (konki_rgb8_t*)calloc(s_flash_frame_capacity, sizeof(konki_rgb8_t));
+        if (s_flash_frame == NULL) {
+            ESP_LOGE(TAG, "OOM: can't allocate flash frame");
+            s_flash_frame_capacity = 0;
+        }
+    }
+
+    // Дефолты MVP для Stage 3: режим + глобальный ограничитель максимальной яркости.
     konki::settings_command_t cmd = {};
     cmd.type = konki::SettingsCommandType::SetMode;
     cmd.mode = konki::ModeId::DynamicSpeed;
@@ -96,7 +181,34 @@ extern "C" void app_main(void)
     uint32_t last_effect_ms = konki_platform_now_ms();
     uint32_t last_motion_log_ms = last_effect_ms;
     while (true) {
-        // Feed motion service with the latest IMU sample (doesn't block the LED loop).
+        // Кнопка -> переключение режима (single-writer: изменения применяет app через команды).
+        if (caps.has_button) {
+            konki_button_event_t ev = {};
+            if (konki_platform_input_poll(&ev)) {
+                if (ev.type == KONKI_BUTTON_EVENT_PRESS) {
+                    const konki::user_settings_t s = core.settings_snapshot();
+                    konki::settings_command_t c = {};
+                    c.type = konki::SettingsCommandType::SetMode;
+                    c.mode = next_mode(s.mode);
+                    (void)core.apply_command(c);
+                    ESP_LOGI(TAG, "mode -> %d", (int)c.mode);
+
+                    // Вспышка (100 мс) после нажатия: показываем красный, с учётом max_brightness_pct.
+                    if (kModeSwitchFlashEnabled && s_flash_frame != NULL) {
+                        const uint8_t br = clamp_u8(s.max_brightness_pct, 0, 100);
+                        s_flash_color = scale_rgb_pct(kModeSwitchFlashBaseColor, br);
+                        s_flash_led_count = s.led_count;
+                        s_flash_until_ms = ev.timestamp_ms + kModeSwitchFlashMs;
+                        render_flash_if_active(ev.timestamp_ms); // показать сразу
+                    }
+                } else if (ev.type == KONKI_BUTTON_EVENT_LONG_PRESS) {
+                    // Зарезервировано под будущие действия (например, переключение яркости/спецрежим).
+                    ESP_LOGI(TAG, "button long press");
+                }
+            }
+        }
+
+        // Кормим motion-сервис последней IMU-пробой (не блокирует LED-цикл).
         if (s_imu_queue != NULL) {
             konki_imu_sample_t s = {};
             if (xQueueReceive(s_imu_queue, &s, 0) == pdTRUE) {
@@ -104,15 +216,21 @@ extern "C" void app_main(void)
             }
         }
 
-        // Effect loop (30–60 FPS): render + push LEDs.
+        // Цикл эффекта (30–60 FPS): рендер + вывод на ленту.
         const uint32_t now_ms = konki_platform_now_ms();
         if ((now_ms - last_effect_ms) >= 30) {
             const uint32_t dt_ms = now_ms - last_effect_ms;
             last_effect_ms = now_ms;
-            core.tick(now_ms, dt_ms);
+
+            // Если активна вспышка — временно переопределяем вывод на ленту.
+            if (kModeSwitchFlashEnabled && s_flash_until_ms != 0 && now_ms < s_flash_until_ms && s_flash_frame != NULL) {
+                render_flash_if_active(now_ms);
+            } else {
+                core.tick(now_ms, dt_ms);
+            }
         }
 
-        // Debug motion metrics (Gate 4): not too spammy.
+        // Отладка motion-метрик (Gate 4): не слишком часто.
         if (caps.has_imu && (now_ms - last_motion_log_ms) >= 250) {
             const konki::motion_metrics_t m = core.motion_snapshot();
             ESP_LOGI(TAG, "motion: activity=%.2f stationary=%d a_forward=%.3fg",
@@ -120,7 +238,7 @@ extern "C" void app_main(void)
             last_motion_log_ms = now_ms;
         }
 
-        vTaskDelay(pdMS_TO_TICKS(5)); // small yield
+        vTaskDelay(pdMS_TO_TICKS(5)); // небольшой yield
     }
 }
 

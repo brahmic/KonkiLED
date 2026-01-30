@@ -15,6 +15,8 @@ namespace konki {
 
 // --- Settings & commands (Gate 1 "commands" API) ---
 
+static constexpr uint8_t kColorCycleMaxColors = 8;
+
 enum class ModeId : uint8_t {
     Static = 0,
     ColorCycle = 1,
@@ -37,6 +39,38 @@ typedef struct {
     ModeId mode;
     ForwardAxis forward_axis;    // for motion service (later)
     int8_t forward_sign;         // +1 or -1
+
+    // Mode params (MVP).
+    //
+    // Static
+    konki_rgb8_t static_color;
+    uint8_t static_brightness_pct; // 0..100
+
+    // ColorCycle
+    uint32_t color_cycle_interval_ms;     // >0 (how fast colors are changing)
+    uint8_t color_cycle_brightness_pct;   // 0..100
+    uint8_t color_cycle_color_count;      // 1..kColorCycleMaxColors
+    konki_rgb8_t color_cycle_colors[kColorCycleMaxColors];
+
+    // Rainbow
+    uint8_t rainbow_brightness_pct; // 0..100
+    uint8_t rainbow_speed_pct;      // 0..100 (0 = static, 100 = fastest)
+
+    // DynamicDirection
+    konki_rgb8_t dyn_dir_color_forward;
+    konki_rgb8_t dyn_dir_color_backward;
+    uint8_t dyn_dir_brightness_pct;    // 0..100
+    uint8_t dyn_dir_sensitivity_pct;   // 0..100
+
+    // DynamicSpeed
+    uint8_t dyn_speed_brightness_pct;   // 0..100
+    uint8_t dyn_speed_sensitivity_pct;  // 0..100
+
+    // DynamicBrightnessUp/Down (shared params)
+    konki_rgb8_t dyn_brightness_color;
+    uint8_t dyn_brightness_min_pct;        // 0..100
+    uint8_t dyn_brightness_max_pct;        // 0..100
+    uint8_t dyn_brightness_sensitivity_pct; // 0..100
 } user_settings_t;
 
 enum class SettingsCommandType : uint8_t {
@@ -45,6 +79,36 @@ enum class SettingsCommandType : uint8_t {
     SetLedCount = 2,
     SetForwardAxis = 3,
     SetForwardSign = 4,
+
+    // ColorCycle
+    SetColorCycleIntervalMs = 5,
+    SetColorCycleBrightnessPct = 6,
+    SetColorCycleColorCount = 7,
+    SetColorCycleColorAt = 8,
+
+    // Static
+    SetStaticColor = 9,
+    SetStaticBrightnessPct = 10,
+
+    // Rainbow
+    SetRainbowSpeedPct = 11,
+    SetRainbowBrightnessPct = 12,
+
+    // DynamicDirection
+    SetDynamicDirectionColorForward = 13,
+    SetDynamicDirectionColorBackward = 14,
+    SetDynamicDirectionBrightnessPct = 15,
+    SetDynamicDirectionSensitivityPct = 16,
+
+    // DynamicSpeed
+    SetDynamicSpeedBrightnessPct = 17,
+    SetDynamicSpeedSensitivityPct = 18,
+
+    // DynamicBrightnessUp/Down
+    SetDynamicBrightnessColor = 19,
+    SetDynamicBrightnessMinBrightnessPct = 20,
+    SetDynamicBrightnessMaxBrightnessPct = 21,
+    SetDynamicBrightnessSensitivityPct = 22,
 };
 
 typedef struct {
@@ -62,6 +126,37 @@ typedef struct {
     // For SetForwardAxis / SetForwardSign
     ForwardAxis forward_axis;
     int8_t forward_sign;
+
+    // For ColorCycle commands
+    uint32_t color_cycle_interval_ms;
+    uint8_t color_cycle_brightness_pct;
+    uint8_t color_cycle_color_count;
+    uint8_t color_cycle_color_index;
+    konki_rgb8_t color_cycle_color;
+
+    // For Static
+    konki_rgb8_t static_color;
+    uint8_t static_brightness_pct;
+
+    // For Rainbow
+    uint8_t rainbow_speed_pct;
+    uint8_t rainbow_brightness_pct;
+
+    // For DynamicDirection
+    konki_rgb8_t dyn_dir_color_forward;
+    konki_rgb8_t dyn_dir_color_backward;
+    uint8_t dyn_dir_brightness_pct;
+    uint8_t dyn_dir_sensitivity_pct;
+
+    // For DynamicSpeed
+    uint8_t dyn_speed_brightness_pct;
+    uint8_t dyn_speed_sensitivity_pct;
+
+    // For DynamicBrightnessUp/Down
+    konki_rgb8_t dyn_brightness_color;
+    uint8_t dyn_brightness_min_pct;
+    uint8_t dyn_brightness_max_pct;
+    uint8_t dyn_brightness_sensitivity_pct;
 } settings_command_t;
 
 enum class ApplyStatus : uint8_t {
@@ -103,6 +198,9 @@ private:
 
     // Effect state (MVP)
     uint16_t rainbow_base_hue_ = 0; // 0..359
+    uint32_t rainbow_phase_mdeg_ = 0;
+    uint32_t color_cycle_t_ms_ = 0;
+    ModeId last_mode_ = ModeId::Rainbow;
 
     // Motion state (Stage 4)
     uint32_t last_imu_ms_ = 0;
@@ -120,7 +218,8 @@ private:
     void clamp_settings_();
 
     void render_static_(uint32_t n);
-    void render_rainbow_(uint32_t n);
+    void render_color_cycle_(uint32_t n, uint32_t dt_ms);
+    void render_rainbow_(uint32_t n, uint32_t dt_ms);
     void render_dynamic_direction_(uint32_t n, uint32_t dt_ms);
     void render_dynamic_speed_(uint32_t n, uint32_t dt_ms);
     uint8_t render_dynamic_brightness_(uint32_t n, bool invert);

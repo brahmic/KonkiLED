@@ -82,6 +82,21 @@ static konki_rgb8_t rgb_lerp(const konki_rgb8_t& a, const konki_rgb8_t& b, float
     return out;
 }
 
+static bool rgb_equal(const konki_rgb8_t& a, const konki_rgb8_t& b)
+{
+    return (a.r == b.r) && (a.g == b.g) && (a.b == b.b);
+}
+
+static float sensitivity_to_gamma(uint8_t sensitivity_pct)
+{
+    const float s = (float)clamp_u8(sensitivity_pct, 0, 100) / 100.0f;
+    // Map 0..100 to a perceptual curve strength.
+    // Low sensitivity => gamma > 1 (needs stronger motion to saturate).
+    // High sensitivity => gamma < 1 (reacts faster to small motion).
+    const float gamma = 2.2f - 1.7f * s; // 2.2..0.5
+    return clamp_f(gamma, 0.3f, 3.0f);
+}
+
 Core::~Core()
 {
     if (frame_ != nullptr) {
@@ -108,7 +123,44 @@ void Core::init(const konki_platform_caps_t& caps)
     settings_.forward_axis = ForwardAxis::Y;
     settings_.forward_sign = 1;
 
+    // Static defaults (MVP)
+    settings_.static_color = {255, 255, 255};
+    settings_.static_brightness_pct = 100;
+
+    // ColorCycle defaults (MVP)
+    settings_.color_cycle_interval_ms = 1200;
+    settings_.color_cycle_brightness_pct = 100;
+    settings_.color_cycle_color_count = 6;
+    settings_.color_cycle_colors[0] = {255, 0, 0};     // red
+    settings_.color_cycle_colors[1] = {0, 255, 0};     // green
+    settings_.color_cycle_colors[2] = {0, 0, 255};     // blue
+    settings_.color_cycle_colors[3] = {255, 255, 0};   // yellow
+    settings_.color_cycle_colors[4] = {0, 255, 255};   // cyan
+    settings_.color_cycle_colors[5] = {255, 0, 255};   // magenta
+
+    // Rainbow defaults (MVP)
+    settings_.rainbow_brightness_pct = 100;
+    settings_.rainbow_speed_pct = 30;
+
+    // DynamicDirection defaults (MVP)
+    settings_.dyn_dir_color_forward = {0, 96, 255};
+    settings_.dyn_dir_color_backward = {255, 0, 0};
+    settings_.dyn_dir_brightness_pct = 100;
+    settings_.dyn_dir_sensitivity_pct = 60;
+
+    // DynamicSpeed defaults (MVP)
+    settings_.dyn_speed_brightness_pct = 100;
+    settings_.dyn_speed_sensitivity_pct = 60;
+
+    // DynamicBrightness defaults (MVP)
+    settings_.dyn_brightness_color = {255, 255, 255};
+    settings_.dyn_brightness_min_pct = 10;
+    settings_.dyn_brightness_max_pct = 100;
+    settings_.dyn_brightness_sensitivity_pct = 60;
+
     clamp_settings_();
+
+    last_mode_ = settings_.mode;
 }
 
 void Core::tick(uint32_t now_ms, uint32_t dt_ms)
@@ -146,17 +198,40 @@ void Core::tick(uint32_t now_ms, uint32_t dt_ms)
         if (fabsf(v_forward_disp_) < 0.0005f) v_forward_disp_ = 0.0f;
     }
 
+    // Reset per-mode state on entry.
+    if (settings_.mode != last_mode_) {
+        switch (settings_.mode) {
+            case ModeId::Rainbow:
+                rainbow_base_hue_ = 0;
+                rainbow_phase_mdeg_ = 0;
+                break;
+            case ModeId::ColorCycle:
+                color_cycle_t_ms_ = 0;
+                break;
+            default:
+                break;
+        }
+        last_mode_ = settings_.mode;
+    }
+
     uint8_t mode_brightness_pct = 100; // 0..100 (will be capped by settings_.max_brightness_pct)
 
     // Effects (Stage 5 MVP): static + rainbow + 4 dynamic variants.
     switch (settings_.mode) {
         case ModeId::Static:
+            mode_brightness_pct = settings_.static_brightness_pct;
             render_static_(n);
             break;
+        case ModeId::ColorCycle:
+            mode_brightness_pct = settings_.color_cycle_brightness_pct;
+            render_color_cycle_(n, dt_ms);
+            break;
         case ModeId::DynamicDirection:
+            mode_brightness_pct = settings_.dyn_dir_brightness_pct;
             render_dynamic_direction_(n, dt_ms);
             break;
         case ModeId::DynamicSpeed:
+            mode_brightness_pct = settings_.dyn_speed_brightness_pct;
             render_dynamic_speed_(n, dt_ms);
             break;
         case ModeId::DynamicBrightnessUp:
@@ -166,11 +241,13 @@ void Core::tick(uint32_t now_ms, uint32_t dt_ms)
             mode_brightness_pct = render_dynamic_brightness_(n, /*invert=*/true);
             break;
         case ModeId::Rainbow:
-            render_rainbow_(n);
+            mode_brightness_pct = settings_.rainbow_brightness_pct;
+            render_rainbow_(n, dt_ms);
             break;
         default:
-            // Other modes will be added later (e.g. ColorCycle); for now fallback to rainbow.
-            render_rainbow_(n);
+            // Unknown mode: fallback to rainbow.
+            mode_brightness_pct = settings_.rainbow_brightness_pct;
+            render_rainbow_(n, dt_ms);
             break;
     }
 
@@ -209,18 +286,81 @@ void Core::clamp_settings_()
             settings_.forward_axis = ForwardAxis::Y;
             break;
     }
+
+    // Static params
+    settings_.static_brightness_pct = clamp_u8(settings_.static_brightness_pct, 0, 100);
+
+    // ColorCycle params (minimal validation)
+    if (settings_.color_cycle_interval_ms == 0) {
+        settings_.color_cycle_interval_ms = 1200;
+    }
+    settings_.color_cycle_brightness_pct = clamp_u8(settings_.color_cycle_brightness_pct, 0, 100);
+    if (settings_.color_cycle_color_count == 0) {
+        settings_.color_cycle_color_count = 2;
+    }
+    if (settings_.color_cycle_color_count > kColorCycleMaxColors) {
+        settings_.color_cycle_color_count = kColorCycleMaxColors;
+    }
+
+    // Rainbow params
+    settings_.rainbow_brightness_pct = clamp_u8(settings_.rainbow_brightness_pct, 0, 100);
+    settings_.rainbow_speed_pct = clamp_u8(settings_.rainbow_speed_pct, 0, 100);
+
+    // DynamicDirection params
+    settings_.dyn_dir_brightness_pct = clamp_u8(settings_.dyn_dir_brightness_pct, 0, 100);
+    settings_.dyn_dir_sensitivity_pct = clamp_u8(settings_.dyn_dir_sensitivity_pct, 0, 100);
+
+    // DynamicSpeed params
+    settings_.dyn_speed_brightness_pct = clamp_u8(settings_.dyn_speed_brightness_pct, 0, 100);
+    settings_.dyn_speed_sensitivity_pct = clamp_u8(settings_.dyn_speed_sensitivity_pct, 0, 100);
+
+    // DynamicBrightness params
+    settings_.dyn_brightness_min_pct = clamp_u8(settings_.dyn_brightness_min_pct, 0, 100);
+    settings_.dyn_brightness_max_pct = clamp_u8(settings_.dyn_brightness_max_pct, 0, 100);
+    if (settings_.dyn_brightness_min_pct > settings_.dyn_brightness_max_pct) {
+        const uint8_t tmp = settings_.dyn_brightness_min_pct;
+        settings_.dyn_brightness_min_pct = settings_.dyn_brightness_max_pct;
+        settings_.dyn_brightness_max_pct = tmp;
+    }
+    settings_.dyn_brightness_sensitivity_pct = clamp_u8(settings_.dyn_brightness_sensitivity_pct, 0, 100);
 }
 
 void Core::render_static_(uint32_t n)
 {
-    // MVP default static color (can be made configurable later).
-    const konki_rgb8_t c = {.r = 255, .g = 255, .b = 255};
+    const konki_rgb8_t c = settings_.static_color;
     for (uint32_t i = 0; i < n; i++) {
         frame_[i] = c;
     }
 }
 
-void Core::render_rainbow_(uint32_t n)
+void Core::render_color_cycle_(uint32_t n, uint32_t dt_ms)
+{
+    uint32_t interval_ms = settings_.color_cycle_interval_ms;
+    if (interval_ms == 0) interval_ms = 1200;
+
+    uint32_t count = (uint32_t)settings_.color_cycle_color_count;
+    if (count == 0) count = 1;
+    if (count > (uint32_t)kColorCycleMaxColors) count = (uint32_t)kColorCycleMaxColors;
+
+    const uint32_t step = color_cycle_t_ms_ / interval_ms;
+    const uint32_t phase_ms = color_cycle_t_ms_ - step * interval_ms; // cheaper than %
+
+    const uint32_t i0 = step % count;
+    const uint32_t i1 = (i0 + 1) % count;
+
+    float t = (float)phase_ms / (float)interval_ms; // 0..1
+    t = smoothstep(t);
+    const konki_rgb8_t c = rgb_lerp(settings_.color_cycle_colors[i0], settings_.color_cycle_colors[i1], t);
+
+    for (uint32_t i = 0; i < n; i++) {
+        frame_[i] = c;
+    }
+
+    if (dt_ms == 0) dt_ms = 1;
+    color_cycle_t_ms_ += dt_ms;
+}
+
+void Core::render_rainbow_(uint32_t n, uint32_t dt_ms)
 {
     // Simple rainbow gradient; hue shifts over time.
     for (uint32_t i = 0; i < n; i++) {
@@ -228,7 +368,15 @@ void Core::render_rainbow_(uint32_t n)
         frame_[i] = hsv_to_rgb(hue, 255, 255);
     }
 
-    rainbow_base_hue_ = (uint16_t)((rainbow_base_hue_ + 3) % 360);
+    // Advance hue based on "human" speed setting (0..100).
+    if (dt_ms == 0) dt_ms = 1;
+    const uint32_t deg_per_s = ((uint32_t)settings_.rainbow_speed_pct * 360U + 50U) / 100U; // 0..360
+    const uint32_t period_mdeg = 360U * 1000U;
+    rainbow_phase_mdeg_ += deg_per_s * dt_ms; // mdeg
+    if (rainbow_phase_mdeg_ >= period_mdeg) {
+        rainbow_phase_mdeg_ %= period_mdeg;
+    }
+    rainbow_base_hue_ = (uint16_t)((rainbow_phase_mdeg_ / 1000U) % 360U);
 }
 
 void Core::render_dynamic_direction_(uint32_t n, uint32_t dt_ms)
@@ -236,12 +384,15 @@ void Core::render_dynamic_direction_(uint32_t n, uint32_t dt_ms)
     (void)dt_ms;
 
     // Two colors for two directions; mixed in-between.
-    // TODO(settings): make these user-configurable.
-    const konki_rgb8_t c_backward = {.r = 255, .g = 0, .b = 0};   // "backward"/braking-ish
-    const konki_rgb8_t c_forward = {.r = 0, .g = 96, .b = 255};   // "forward"
+    const konki_rgb8_t c_backward = settings_.dyn_dir_color_backward;
+    const konki_rgb8_t c_forward = settings_.dyn_dir_color_forward;
 
     // v_forward_disp_ is already normalized to [-1..1].
-    const float t = smoothstep((v_forward_disp_ + 1.0f) * 0.5f); // 0..1
+    const float gamma = sensitivity_to_gamma(settings_.dyn_dir_sensitivity_pct);
+    const float v = clamp_f(v_forward_disp_, -1.0f, 1.0f);
+    const float u = powf(fabsf(v), gamma); // 0..1
+    const float v_shaped = copysignf(u, v);
+    const float t = smoothstep((v_shaped + 1.0f) * 0.5f); // 0..1
     const konki_rgb8_t c = rgb_lerp(c_backward, c_forward, t);
 
     for (uint32_t i = 0; i < n; i++) {
@@ -255,8 +406,10 @@ void Core::render_dynamic_speed_(uint32_t n, uint32_t dt_ms)
 
     // "Speed" is approximated by the magnitude of forward quasi-velocity.
     // 0 -> green, 1 -> red (via HSV hue 120..0).
+    const float gamma = sensitivity_to_gamma(settings_.dyn_speed_sensitivity_pct);
     const float speed = clamp_f(fabsf(v_forward_disp_), 0.0f, 1.0f);
-    const uint16_t hue = (uint16_t)(120.0f * (1.0f - speed)); // 120=green, 60=yellow, 0=red
+    const float s = powf(speed, gamma);
+    const uint16_t hue = (uint16_t)(120.0f * (1.0f - s)); // 120=green, 60=yellow, 0=red
     const konki_rgb8_t c = hsv_to_rgb(hue, 255, 255);
 
     for (uint32_t i = 0; i < n; i++) {
@@ -266,17 +419,16 @@ void Core::render_dynamic_speed_(uint32_t n, uint32_t dt_ms)
 
 uint8_t Core::render_dynamic_brightness_(uint32_t n, bool invert)
 {
-    // TODO(settings): make these user-configurable.
-    const uint8_t min_br = 10;   // when standing still
-    const uint8_t max_br = 100;  // when moving actively
+    const uint8_t min_br = settings_.dyn_brightness_min_pct; // when standing still (Up)
+    const uint8_t max_br = settings_.dyn_brightness_max_pct; // when moving actively (Up)
 
-    uint8_t br = (uint8_t)(min_br + (uint8_t)((float)(max_br - min_br) * clamp_f(activity_, 0.0f, 1.0f) + 0.5f));
-    if (invert) {
-        br = (uint8_t)(max_br - (br - min_br));
-    }
+    const float gamma = sensitivity_to_gamma(settings_.dyn_brightness_sensitivity_pct);
+    float t = powf(clamp_f(activity_, 0.0f, 1.0f), gamma); // 0..1
+    if (invert) t = 1.0f - t;
+    uint8_t br = (uint8_t)(min_br + (uint8_t)((float)(max_br - min_br) * t + 0.5f));
 
     // Fixed color (for MVP). Effective brightness is applied later by the global limiter.
-    const konki_rgb8_t c = {.r = 255, .g = 255, .b = 255};
+    const konki_rgb8_t c = settings_.dyn_brightness_color;
     for (uint32_t i = 0; i < n; i++) {
         frame_[i] = c;
     }
@@ -452,6 +604,86 @@ ApplyStatus Core::apply_command(const settings_command_t& cmd)
             next.forward_sign = cmd.forward_sign;
             break;
         }
+        case SettingsCommandType::SetColorCycleIntervalMs: {
+            next.color_cycle_interval_ms = cmd.color_cycle_interval_ms;
+            break;
+        }
+        case SettingsCommandType::SetColorCycleBrightnessPct: {
+            next.color_cycle_brightness_pct = cmd.color_cycle_brightness_pct;
+            break;
+        }
+        case SettingsCommandType::SetColorCycleColorCount: {
+            next.color_cycle_color_count = cmd.color_cycle_color_count;
+            break;
+        }
+        case SettingsCommandType::SetColorCycleColorAt: {
+            if (cmd.color_cycle_color_index >= kColorCycleMaxColors) {
+                return ApplyStatus::Invalid;
+            }
+            next.color_cycle_colors[cmd.color_cycle_color_index] = cmd.color_cycle_color;
+            // Make the change visible by default (optional but convenient for UI).
+            const uint8_t min_count = (uint8_t)(cmd.color_cycle_color_index + 1);
+            if (next.color_cycle_color_count < min_count) {
+                next.color_cycle_color_count = min_count;
+            }
+            break;
+        }
+        case SettingsCommandType::SetStaticColor: {
+            next.static_color = cmd.static_color;
+            break;
+        }
+        case SettingsCommandType::SetStaticBrightnessPct: {
+            next.static_brightness_pct = cmd.static_brightness_pct;
+            break;
+        }
+        case SettingsCommandType::SetRainbowSpeedPct: {
+            next.rainbow_speed_pct = cmd.rainbow_speed_pct;
+            break;
+        }
+        case SettingsCommandType::SetRainbowBrightnessPct: {
+            next.rainbow_brightness_pct = cmd.rainbow_brightness_pct;
+            break;
+        }
+        case SettingsCommandType::SetDynamicDirectionColorForward: {
+            next.dyn_dir_color_forward = cmd.dyn_dir_color_forward;
+            break;
+        }
+        case SettingsCommandType::SetDynamicDirectionColorBackward: {
+            next.dyn_dir_color_backward = cmd.dyn_dir_color_backward;
+            break;
+        }
+        case SettingsCommandType::SetDynamicDirectionBrightnessPct: {
+            next.dyn_dir_brightness_pct = cmd.dyn_dir_brightness_pct;
+            break;
+        }
+        case SettingsCommandType::SetDynamicDirectionSensitivityPct: {
+            next.dyn_dir_sensitivity_pct = cmd.dyn_dir_sensitivity_pct;
+            break;
+        }
+        case SettingsCommandType::SetDynamicSpeedBrightnessPct: {
+            next.dyn_speed_brightness_pct = cmd.dyn_speed_brightness_pct;
+            break;
+        }
+        case SettingsCommandType::SetDynamicSpeedSensitivityPct: {
+            next.dyn_speed_sensitivity_pct = cmd.dyn_speed_sensitivity_pct;
+            break;
+        }
+        case SettingsCommandType::SetDynamicBrightnessColor: {
+            next.dyn_brightness_color = cmd.dyn_brightness_color;
+            break;
+        }
+        case SettingsCommandType::SetDynamicBrightnessMinBrightnessPct: {
+            next.dyn_brightness_min_pct = cmd.dyn_brightness_min_pct;
+            break;
+        }
+        case SettingsCommandType::SetDynamicBrightnessMaxBrightnessPct: {
+            next.dyn_brightness_max_pct = cmd.dyn_brightness_max_pct;
+            break;
+        }
+        case SettingsCommandType::SetDynamicBrightnessSensitivityPct: {
+            next.dyn_brightness_sensitivity_pct = cmd.dyn_brightness_sensitivity_pct;
+            break;
+        }
         default:
             return ApplyStatus::Invalid;
     }
@@ -461,12 +693,40 @@ ApplyStatus Core::apply_command(const settings_command_t& cmd)
     settings_ = next;
     clamp_settings_();
 
+    bool cc_colors_changed = false;
+    for (uint32_t i = 0; i < (uint32_t)kColorCycleMaxColors; i++) {
+        const konki_rgb8_t a = settings_.color_cycle_colors[i];
+        const konki_rgb8_t b = prev.color_cycle_colors[i];
+        if (a.r != b.r || a.g != b.g || a.b != b.b) {
+            cc_colors_changed = true;
+            break;
+        }
+    }
+
     const bool changed =
         (settings_.led_count != prev.led_count) ||
         (settings_.max_brightness_pct != prev.max_brightness_pct) ||
         (settings_.mode != prev.mode) ||
         (settings_.forward_axis != prev.forward_axis) ||
-        (settings_.forward_sign != prev.forward_sign);
+        (settings_.forward_sign != prev.forward_sign) ||
+        (!rgb_equal(settings_.static_color, prev.static_color)) ||
+        (settings_.static_brightness_pct != prev.static_brightness_pct) ||
+        (settings_.color_cycle_interval_ms != prev.color_cycle_interval_ms) ||
+        (settings_.color_cycle_brightness_pct != prev.color_cycle_brightness_pct) ||
+        (settings_.color_cycle_color_count != prev.color_cycle_color_count) ||
+        cc_colors_changed ||
+        (settings_.rainbow_brightness_pct != prev.rainbow_brightness_pct) ||
+        (settings_.rainbow_speed_pct != prev.rainbow_speed_pct) ||
+        (!rgb_equal(settings_.dyn_dir_color_forward, prev.dyn_dir_color_forward)) ||
+        (!rgb_equal(settings_.dyn_dir_color_backward, prev.dyn_dir_color_backward)) ||
+        (settings_.dyn_dir_brightness_pct != prev.dyn_dir_brightness_pct) ||
+        (settings_.dyn_dir_sensitivity_pct != prev.dyn_dir_sensitivity_pct) ||
+        (settings_.dyn_speed_brightness_pct != prev.dyn_speed_brightness_pct) ||
+        (settings_.dyn_speed_sensitivity_pct != prev.dyn_speed_sensitivity_pct) ||
+        (!rgb_equal(settings_.dyn_brightness_color, prev.dyn_brightness_color)) ||
+        (settings_.dyn_brightness_min_pct != prev.dyn_brightness_min_pct) ||
+        (settings_.dyn_brightness_max_pct != prev.dyn_brightness_max_pct) ||
+        (settings_.dyn_brightness_sensitivity_pct != prev.dyn_brightness_sensitivity_pct);
 
     if (!changed) {
         return ApplyStatus::NoChange;

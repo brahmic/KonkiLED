@@ -22,10 +22,18 @@
 ### Команды
 Настройки меняются через `SettingsCommand` (варианты для MVP):
 - set `mode`
-- set `max_brightness`
+- set `max_brightness_pct`
 - set `led_count`
-- set параметры активного режима (например статичный цвет)
+- set параметры режимов (по одному параметру на команду, чтобы UI был прямолинейным)
 - set `forward_axis/forward_sign` (ориентация на коньке)
+
+Покрытие режимов в MVP:
+- **Static**: `color`, `brightness_pct`
+- **ColorCycle**: `interval_ms`, `brightness_pct`, `colors[]`
+- **Rainbow**: `speed_pct`, `brightness_pct`
+- **DynamicDirection**: `color_forward`, `color_backward`, `brightness_pct`, `sensitivity_pct`
+- **DynamicSpeed**: `brightness_pct`, `sensitivity_pct`
+- **DynamicBrightnessUp/Down**: `color`, `min_brightness_pct`, `max_brightness_pct`, `sensitivity_pct`
 
 Команда должна быть:
 - валидирована “без фанатизма” (см. `settings.md`);

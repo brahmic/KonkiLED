@@ -37,6 +37,18 @@ static uint32_t s_last_led_err_log_ms = 0;
 static uint32_t s_last_imu_err_log_ms = 0;
 static uint32_t s_last_imu_init_attempt_ms = 0;
 
+// Button (polled, MVP)
+static bool s_btn_inited = false;
+static int s_btn_gpio = -1;
+static int s_btn_active_level = 0; // 0/1
+static bool s_btn_raw_pressed = false;
+static bool s_btn_stable_pressed = false;
+static uint32_t s_btn_last_raw_change_ms = 0;
+static uint32_t s_btn_press_start_ms = 0;
+static bool s_btn_long_sent = false;
+
+#define KONKI_BOOT_BUTTON_GPIO 9
+
 static bool is_gpio_valid(int gpio_num)
 {
     return gpio_num >= 0;
@@ -94,7 +106,18 @@ static void caps_recompute_(void)
     // Runtime errors (e.g. I2C glitches) should not flip capabilities on/off.
     s_caps.led_count_physical = s_cfg.led_count_physical;
     s_caps.has_imu = is_gpio_valid(s_cfg.i2c_sda_gpio) && is_gpio_valid(s_cfg.i2c_scl_gpio);
-    s_caps.has_button = false; // not implemented yet
+    switch (s_cfg.button_source) {
+        case KONKI_BUTTON_SOURCE_BOOT:
+            s_caps.has_button = true;
+            break;
+        case KONKI_BUTTON_SOURCE_EXTERNAL:
+            s_caps.has_button = is_gpio_valid(s_cfg.button_gpio);
+            break;
+        case KONKI_BUTTON_SOURCE_NONE:
+        default:
+            s_caps.has_button = false;
+            break;
+    }
 }
 
 static void led_deinit_(void)
@@ -113,6 +136,70 @@ static void imu_deinit_(void)
         mpu6050_delete(s_mpu);
         s_mpu = NULL;
     }
+}
+
+static void input_deinit_(void)
+{
+    s_btn_inited = false;
+    s_btn_gpio = -1;
+    s_btn_active_level = 0;
+    s_btn_raw_pressed = false;
+    s_btn_stable_pressed = false;
+    s_btn_last_raw_change_ms = 0;
+    s_btn_press_start_ms = 0;
+    s_btn_long_sent = false;
+}
+
+static void input_init_(void)
+{
+    input_deinit_();
+
+    if (s_cfg.button_source == KONKI_BUTTON_SOURCE_NONE) {
+        return;
+    }
+
+    int gpio_num = -1;
+    if (s_cfg.button_source == KONKI_BUTTON_SOURCE_BOOT) {
+        gpio_num = KONKI_BOOT_BUTTON_GPIO;
+    } else if (s_cfg.button_source == KONKI_BUTTON_SOURCE_EXTERNAL) {
+        gpio_num = s_cfg.button_gpio;
+    }
+
+    if (!is_gpio_valid(gpio_num)) {
+        ESP_LOGW(TAG, "button init skipped: invalid gpio (%d)", gpio_num);
+        return;
+    }
+
+    const bool active_low = (s_cfg.button_active_level == KONKI_BUTTON_ACTIVE_LOW);
+    const gpio_config_t io_conf = {
+        .pin_bit_mask = (1ULL << gpio_num),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = active_low ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE,
+        .pull_down_en = active_low ? GPIO_PULLDOWN_DISABLE : GPIO_PULLDOWN_ENABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    const esp_err_t err = gpio_config(&io_conf);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "gpio_config(button=%d) failed: %s", gpio_num, esp_err_to_name(err));
+        return;
+    }
+
+    s_btn_gpio = gpio_num;
+    s_btn_active_level = active_low ? 0 : 1;
+    const uint32_t now_ms = konki_platform_now_ms();
+    const int level = gpio_get_level((gpio_num_t)s_btn_gpio);
+    const bool pressed = (level == s_btn_active_level);
+    s_btn_raw_pressed = pressed;
+    s_btn_stable_pressed = pressed;
+    s_btn_last_raw_change_ms = now_ms;
+    s_btn_press_start_ms = pressed ? now_ms : 0;
+    s_btn_long_sent = false;
+    s_btn_inited = true;
+
+    ESP_LOGI(TAG, "button ok: source=%d gpio=%d active=%s",
+             (int)s_cfg.button_source,
+             s_btn_gpio,
+             active_low ? "LOW" : "HIGH");
 }
 
 static void i2c_deinit_(void)
@@ -289,6 +376,7 @@ konki_platform_status_t konki_platform_init(const konki_board_config_t* cfg)
     if (s_inited) {
         led_deinit_();
         imu_deinit_();
+        input_deinit_();
         i2c_deinit_();
         s_inited = false;
     }
@@ -298,6 +386,7 @@ konki_platform_status_t konki_platform_init(const konki_board_config_t* cfg)
 
     led_init_();
     imu_init_();
+    input_init_();
     caps_recompute_();
 
     ESP_LOGI(TAG,
@@ -444,13 +533,53 @@ bool konki_platform_imu_read_sample(konki_imu_sample_t* out_sample)
 
 bool konki_platform_input_poll(konki_button_event_t* out_event)
 {
-    (void)out_event;
-
     if (!s_inited) {
         return false;
     }
+    if (out_event == NULL) {
+        return false;
+    }
+    if (!s_btn_inited) {
+        return false;
+    }
 
-    // Skeleton: optional for MVP.
+    const uint32_t now_ms = konki_platform_now_ms();
+    const int level = gpio_get_level((gpio_num_t)s_btn_gpio);
+    const bool raw_pressed = (level == s_btn_active_level);
+
+    if (raw_pressed != s_btn_raw_pressed) {
+        s_btn_raw_pressed = raw_pressed;
+        s_btn_last_raw_change_ms = now_ms;
+    }
+
+    // Debounce to prevent flicker (BOOT strap pin can be noisy).
+    const uint32_t debounce_ms = 25;
+    if (s_btn_stable_pressed != s_btn_raw_pressed) {
+        if ((now_ms - s_btn_last_raw_change_ms) >= debounce_ms) {
+            s_btn_stable_pressed = s_btn_raw_pressed;
+            if (s_btn_stable_pressed) {
+                s_btn_press_start_ms = now_ms;
+                s_btn_long_sent = false;
+                out_event->type = KONKI_BUTTON_EVENT_PRESS;
+            } else {
+                out_event->type = KONKI_BUTTON_EVENT_RELEASE;
+            }
+            out_event->timestamp_ms = now_ms;
+            return true;
+        }
+    }
+
+    // Long press (one-shot while held).
+    const uint32_t long_press_ms = 800;
+    if (s_btn_stable_pressed && !s_btn_long_sent) {
+        if (s_btn_press_start_ms != 0 && (now_ms - s_btn_press_start_ms) >= long_press_ms) {
+            s_btn_long_sent = true;
+            out_event->type = KONKI_BUTTON_EVENT_LONG_PRESS;
+            out_event->timestamp_ms = now_ms;
+            return true;
+        }
+    }
+
     return false;
 }
 
