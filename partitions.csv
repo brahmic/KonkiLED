@@ -1,0 +1,10 @@
+# Name,      Type, SubType, Offset,   Size,    Flags
+# Note: ESP32-C3 SuperMini flash size is 2MB in this project.
+# Layout:
+# - factory app: 1MB
+# - storage: remaining space for LittleFS (web/dist)
+#
+nvs,         data, nvs,     0x9000,   0x6000,
+phy_init,    data, phy,     0xF000,   0x1000,
+factory,     app,  factory, 0x10000,  1M,
+storage,     data, spiffs,           0xF0000,
