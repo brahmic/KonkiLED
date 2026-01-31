@@ -31,7 +31,7 @@
 - **Static**: `color`, `brightness_pct`
 - **ColorCycle**: `interval_ms`, `brightness_pct`, `colors[]`
 - **Rainbow**: `speed_pct`, `brightness_pct`
-- **DynamicDirection**: `color_forward`, `color_backward`, `brightness_pct`, `sensitivity_pct`
+- **DynamicDirection**: `color_forward`, `color_backward`, `brightness_pct`, `sensitivity_pct`, `adaptive_brightness`, `min_brightness_pct`, `max_brightness_pct`
 - **DynamicSpeed**: `brightness_pct`, `sensitivity_pct`
 - **DynamicBrightnessUp/Down**: `color`, `min_brightness_pct`, `max_brightness_pct`, `sensitivity_pct`
 

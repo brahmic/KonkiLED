@@ -61,6 +61,9 @@ typedef struct {
     konki_rgb8_t dyn_dir_color_backward;
     uint8_t dyn_dir_brightness_pct;    // 0..100
     uint8_t dyn_dir_sensitivity_pct;   // 0..100
+    bool dyn_dir_adaptive_brightness;  // if true: use min/max based on activity
+    uint8_t dyn_dir_min_brightness_pct; // 0..100
+    uint8_t dyn_dir_max_brightness_pct; // 0..100
 
     // DynamicSpeed
     uint8_t dyn_speed_brightness_pct;   // 0..100
@@ -109,6 +112,11 @@ enum class SettingsCommandType : uint8_t {
     SetDynamicBrightnessMinBrightnessPct = 20,
     SetDynamicBrightnessMaxBrightnessPct = 21,
     SetDynamicBrightnessSensitivityPct = 22,
+
+    // DynamicDirection (adaptive brightness)
+    SetDynamicDirectionAdaptiveBrightness = 23,
+    SetDynamicDirectionMinBrightnessPct = 24,
+    SetDynamicDirectionMaxBrightnessPct = 25,
 };
 
 typedef struct {
@@ -147,6 +155,9 @@ typedef struct {
     konki_rgb8_t dyn_dir_color_backward;
     uint8_t dyn_dir_brightness_pct;
     uint8_t dyn_dir_sensitivity_pct;
+    bool dyn_dir_adaptive_brightness;
+    uint8_t dyn_dir_min_brightness_pct;
+    uint8_t dyn_dir_max_brightness_pct;
 
     // For DynamicSpeed
     uint8_t dyn_speed_brightness_pct;

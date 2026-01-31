@@ -18,7 +18,7 @@
 namespace konki::web {
 
 static constexpr uint32_t kSchemaVersion = 1;
-static constexpr uint32_t kSettingsVersion = 1;
+static constexpr uint32_t kSettingsVersion = 2;
 
 // Max number of settings commands produced by a single HTTP request.
 static constexpr uint32_t kMaxCommandsPerRequest = 24;

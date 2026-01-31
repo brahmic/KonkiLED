@@ -570,6 +570,9 @@ static esp_err_t api_state_get_(httpd_req_t* req)
         cJSON_AddStringToObject(dd, "color_backward", c2);
         cJSON_AddNumberToObject(dd, "brightness_pct", (double)snap.user.dyn_dir_brightness_pct);
         cJSON_AddNumberToObject(dd, "sensitivity_pct", (double)snap.user.dyn_dir_sensitivity_pct);
+        cJSON_AddBoolToObject(dd, "adaptive_brightness", snap.user.dyn_dir_adaptive_brightness);
+        cJSON_AddNumberToObject(dd, "min_brightness_pct", (double)snap.user.dyn_dir_min_brightness_pct);
+        cJSON_AddNumberToObject(dd, "max_brightness_pct", (double)snap.user.dyn_dir_max_brightness_pct);
         cJSON_AddItemToObject(settings, "dynamic_direction", dd);
     }
     {
@@ -672,6 +675,7 @@ static esp_err_t api_state_get_(httpd_req_t* req)
 static void json_add_param_int_(cJSON* arr,
                                const char* name,
                                const char* title,
+                               const char* description,
                                int min_v,
                                int max_v,
                                int step,
@@ -682,6 +686,7 @@ static void json_add_param_int_(cJSON* arr,
     cJSON* p = cJSON_CreateObject();
     cJSON_AddStringToObject(p, "name", name);
     cJSON_AddStringToObject(p, "title", title);
+    if (description != nullptr && description[0] != '\0') cJSON_AddStringToObject(p, "description", description);
     cJSON_AddStringToObject(p, "type", "int");
     cJSON_AddNumberToObject(p, "min", (double)min_v);
     cJSON_AddNumberToObject(p, "max", (double)max_v);
@@ -695,12 +700,14 @@ static void json_add_param_int_(cJSON* arr,
 static void json_add_param_color_(cJSON* arr,
                                  const char* name,
                                  const char* title,
+                                 const char* description,
                                  const char* def_hex,
                                  const char* persist)
 {
     cJSON* p = cJSON_CreateObject();
     cJSON_AddStringToObject(p, "name", name);
     cJSON_AddStringToObject(p, "title", title);
+    if (description != nullptr && description[0] != '\0') cJSON_AddStringToObject(p, "description", description);
     cJSON_AddStringToObject(p, "type", "color");
     cJSON_AddStringToObject(p, "default", def_hex);
     if (persist != nullptr) cJSON_AddStringToObject(p, "persist", persist);
@@ -710,6 +717,7 @@ static void json_add_param_color_(cJSON* arr,
 static void json_add_param_enum_(cJSON* arr,
                                 const char* name,
                                 const char* title,
+                                const char* description,
                                 const char* def_value_s,
                                 int def_value_i,
                                 bool def_is_string,
@@ -719,6 +727,7 @@ static void json_add_param_enum_(cJSON* arr,
     cJSON* p = cJSON_CreateObject();
     cJSON_AddStringToObject(p, "name", name);
     cJSON_AddStringToObject(p, "title", title);
+    if (description != nullptr && description[0] != '\0') cJSON_AddStringToObject(p, "description", description);
     cJSON_AddStringToObject(p, "type", "enum");
     if (def_is_string) {
         cJSON_AddStringToObject(p, "default", def_value_s);
@@ -727,6 +736,23 @@ static void json_add_param_enum_(cJSON* arr,
     }
     if (persist != nullptr) cJSON_AddStringToObject(p, "persist", persist);
     cJSON_AddItemToObject(p, "options", options);
+    cJSON_AddItemToArray(arr, p);
+}
+
+static void json_add_param_bool_(cJSON* arr,
+                                const char* name,
+                                const char* title,
+                                const char* description,
+                                bool def_value,
+                                const char* persist)
+{
+    cJSON* p = cJSON_CreateObject();
+    cJSON_AddStringToObject(p, "name", name);
+    cJSON_AddStringToObject(p, "title", title);
+    if (description != nullptr && description[0] != '\0') cJSON_AddStringToObject(p, "description", description);
+    cJSON_AddStringToObject(p, "type", "bool");
+    cJSON_AddBoolToObject(p, "default", def_value);
+    if (persist != nullptr) cJSON_AddStringToObject(p, "persist", persist);
     cJSON_AddItemToArray(arr, p);
 }
 
@@ -759,8 +785,10 @@ static esp_err_t api_schema_get_(httpd_req_t* req)
     cJSON* system_params = cJSON_CreateArray();
 
     json_add_param_int_(user_params, "max_brightness_pct", "Максимальная яркость (лимитер)",
+                        nullptr,
                         0, 100, 1, 30, "pct", "debounced");
     json_add_param_int_(user_params, "led_count", "Кол-во диодов (логическое)",
+                        nullptr,
                         1, (int)(snap.caps.led_count_physical ? snap.caps.led_count_physical : 60),
                         1,
                         (int)(snap.caps.led_count_physical ? snap.caps.led_count_physical : 60),
@@ -773,14 +801,14 @@ static esp_err_t api_schema_get_(httpd_req_t* req)
         cJSON* o1 = cJSON_CreateObject(); cJSON_AddStringToObject(o1, "value", "X"); cJSON_AddStringToObject(o1, "title", "X"); cJSON_AddItemToArray(options, o1);
         cJSON* o2 = cJSON_CreateObject(); cJSON_AddStringToObject(o2, "value", "Y"); cJSON_AddStringToObject(o2, "title", "Y"); cJSON_AddItemToArray(options, o2);
         cJSON* o3 = cJSON_CreateObject(); cJSON_AddStringToObject(o3, "value", "Z"); cJSON_AddStringToObject(o3, "title", "Z"); cJSON_AddItemToArray(options, o3);
-        json_add_param_enum_(user_params, "forward_axis", "Ось “вперёд”", "Y", 0, true, options, "debounced");
+        json_add_param_enum_(user_params, "forward_axis", "Ось “вперёд”", nullptr, "Y", 0, true, options, "debounced");
     }
     // forward_sign enum
     {
         cJSON* options = cJSON_CreateArray();
         cJSON* o1 = cJSON_CreateObject(); cJSON_AddNumberToObject(o1, "value", 1); cJSON_AddStringToObject(o1, "title", "+1"); cJSON_AddItemToArray(options, o1);
         cJSON* o2 = cJSON_CreateObject(); cJSON_AddNumberToObject(o2, "value", -1); cJSON_AddStringToObject(o2, "title", "-1"); cJSON_AddItemToArray(options, o2);
-        json_add_param_enum_(user_params, "forward_sign", "Направление оси", nullptr, 1, false, options, "debounced");
+        json_add_param_enum_(user_params, "forward_sign", "Направление оси", nullptr, nullptr, 1, false, options, "debounced");
     }
 
     // system: wifi_ssid
@@ -813,8 +841,17 @@ static esp_err_t api_schema_get_(httpd_req_t* req)
     // static
     {
         cJSON* params = cJSON_CreateArray();
-        json_add_param_color_(params, "color", "Цвет", "#FFFFFF", "debounced");
-        json_add_param_int_(params, "brightness_pct", "Яркость", 0, 100, 1, 100, "pct", "debounced");
+        json_add_param_color_(params, "color", "Цвет", nullptr, "#FFFFFF", "debounced");
+        json_add_param_int_(params,
+                            "brightness_pct",
+                            "Яркость",
+                            "Яркость этого режима. Реальная яркость всё равно ограничивается глобальным max_brightness_pct. Если слишком ярко — уменьшите.",
+                            0,
+                            100,
+                            1,
+                            100,
+                            "pct",
+                            "debounced");
         add_mode("static", "Статичный", "Заливка выбранным цветом", "effects", params);
     }
     // color_cycle
@@ -824,6 +861,9 @@ static esp_err_t api_schema_get_(httpd_req_t* req)
         cJSON* p = cJSON_CreateObject();
         cJSON_AddStringToObject(p, "name", "colors");
         cJSON_AddStringToObject(p, "title", "Цвета");
+        cJSON_AddStringToObject(p,
+                                "description",
+                                "Список цветов, по которым режим будет плавно переходить по кругу. Порядок важен: после последнего цвета идёт переход к первому. Минимум 2 цвета, максимум 8.");
         cJSON_AddStringToObject(p, "type", "array");
         cJSON_AddNumberToObject(p, "min_items", 2);
         cJSON_AddNumberToObject(p, "max_items", 8);
@@ -838,40 +878,165 @@ static esp_err_t api_schema_get_(httpd_req_t* req)
         cJSON_AddStringToObject(p, "persist", "debounced");
         cJSON_AddItemToArray(params, p);
 
-        json_add_param_int_(params, "interval_ms", "Интервал", 50, 10000, 10, 1200, "ms", "debounced");
-        json_add_param_int_(params, "brightness_pct", "Яркость", 0, 100, 1, 100, "pct", "debounced");
+        json_add_param_int_(params,
+                            "interval_ms",
+                            "Интервал",
+                            "Время плавного перехода от одного цвета к следующему. Чем больше значение — тем медленнее смена. Для динамики уменьшите, для спокойной подсветки увеличьте.",
+                            50,
+                            10000,
+                            10,
+                            1200,
+                            "ms",
+                            "debounced");
+        json_add_param_int_(params,
+                            "brightness_pct",
+                            "Яркость",
+                            "Яркость этого режима. Реальная яркость всё равно ограничивается глобальным max_brightness_pct. Если слишком ярко — уменьшите.",
+                            0,
+                            100,
+                            1,
+                            100,
+                            "pct",
+                            "debounced");
         add_mode("color_cycle", "Смена цветов", "Плавная смена цветов по списку", "effects", params);
     }
     // rainbow
     {
         cJSON* params = cJSON_CreateArray();
-        json_add_param_int_(params, "speed_pct", "Скорость", 0, 100, 1, 30, "pct", "debounced");
-        json_add_param_int_(params, "brightness_pct", "Яркость", 0, 100, 1, 100, "pct", "debounced");
+        json_add_param_int_(params,
+                            "speed_pct",
+                            "Скорость",
+                            "Скорость движения радуги по ленте. Чем выше — тем быстрее меняются цвета. Если хочется спокойнее — уменьшите.",
+                            0,
+                            100,
+                            1,
+                            30,
+                            "pct",
+                            "debounced");
+        json_add_param_int_(params,
+                            "brightness_pct",
+                            "Яркость",
+                            "Яркость этого режима. Реальная яркость всё равно ограничивается глобальным max_brightness_pct. Если слишком ярко — уменьшите.",
+                            0,
+                            100,
+                            1,
+                            100,
+                            "pct",
+                            "debounced");
         add_mode("rainbow", "Радуга", "Радужное переливание", "effects", params);
     }
     // dynamic_direction
     {
         cJSON* params = cJSON_CreateArray();
-        json_add_param_color_(params, "color_forward", "Цвет вперёд", "#0060FF", "debounced");
-        json_add_param_color_(params, "color_backward", "Цвет назад", "#FF0000", "debounced");
-        json_add_param_int_(params, "brightness_pct", "Яркость", 0, 100, 1, 100, "pct", "debounced");
-        json_add_param_int_(params, "sensitivity_pct", "Чувствительность", 0, 100, 1, 60, "pct", "debounced");
+        json_add_param_color_(params, "color_forward", "Цвет вперёд", nullptr, "#0060FF", "debounced");
+        json_add_param_color_(params, "color_backward", "Цвет назад", nullptr, "#FF0000", "debounced");
+        json_add_param_int_(params,
+                            "brightness_pct",
+                            "Яркость",
+                            "Яркость этого режима при выключенной «адаптивной яркости». Реальная яркость всё равно ограничивается глобальным max_brightness_pct. Если слишком ярко — уменьшите.",
+                            0,
+                            100,
+                            1,
+                            100,
+                            "pct",
+                            "debounced");
+        json_add_param_int_(params,
+                            "sensitivity_pct",
+                            "Чувствительность",
+                            "Определяет, насколько сильно режим реагирует на движение вперёд/назад. Чем выше чувствительность, тем меньше движения нужно, чтобы цвет заметно сместился к «Цвет вперёд» или «Цвет назад». Если на месте цвета дёргаются — уменьшите. Если реакция слишком слабая — увеличьте.",
+                            0,
+                            100,
+                            1,
+                            60,
+                            "pct",
+                            "debounced");
+        json_add_param_bool_(params,
+                             "adaptive_brightness",
+                             "Адаптивная яркость",
+                             "Если включено, яркость зависит от активности: при активном движении растёт до максимума, при отсутствии движения падает до минимума.",
+                             false,
+                             "debounced");
+        json_add_param_int_(params,
+                            "min_brightness_pct",
+                            "Мин. яркость",
+                            "Минимальная яркость при спокойствии (когда почти не движешься).",
+                            0,
+                            100,
+                            1,
+                            10,
+                            "pct",
+                            "debounced");
+        json_add_param_int_(params,
+                            "max_brightness_pct",
+                            "Макс. яркость",
+                            "Максимальная яркость при активном движении. Реальная яркость всё равно ограничивается глобальным max_brightness_pct.",
+                            0,
+                            100,
+                            1,
+                            100,
+                            "pct",
+                            "debounced");
         add_mode("dynamic_direction", "Динамика: направление", "Цвет по направлению движения", "dynamic", params);
     }
     // dynamic_speed
     {
         cJSON* params = cJSON_CreateArray();
-        json_add_param_int_(params, "brightness_pct", "Яркость", 0, 100, 1, 100, "pct", "debounced");
-        json_add_param_int_(params, "sensitivity_pct", "Чувствительность", 0, 100, 1, 60, "pct", "debounced");
+        json_add_param_int_(params,
+                            "brightness_pct",
+                            "Яркость",
+                            "Яркость этого режима. Реальная яркость всё равно ограничивается глобальным max_brightness_pct. Если слишком ярко — уменьшите.",
+                            0,
+                            100,
+                            1,
+                            100,
+                            "pct",
+                            "debounced");
+        json_add_param_int_(params,
+                            "sensitivity_pct",
+                            "Чувствительность",
+                            "Определяет, какую скорость считать «быстрой». Чем выше чувствительность, тем раньше цвет становится жёлтым/красным даже при спокойном катании. Чем ниже — тем сильнее нужно разгоняться, чтобы увидеть красный. Детям обычно ставят выше, взрослым — ниже.",
+                            0,
+                            100,
+                            1,
+                            60,
+                            "pct",
+                            "debounced");
         add_mode("dynamic_speed", "Динамика: скорость", "Цвет по скорости (зелёный→красный)", "dynamic", params);
     }
     // dynamic_brightness_up/down
     {
         cJSON* params = cJSON_CreateArray();
-        json_add_param_color_(params, "color", "Цвет", "#FFFFFF", "debounced");
-        json_add_param_int_(params, "min_brightness_pct", "Мин. яркость", 0, 100, 1, 10, "pct", "debounced");
-        json_add_param_int_(params, "max_brightness_pct", "Макс. яркость", 0, 100, 1, 100, "pct", "debounced");
-        json_add_param_int_(params, "sensitivity_pct", "Чувствительность", 0, 100, 1, 60, "pct", "debounced");
+        json_add_param_color_(params, "color", "Цвет", nullptr, "#FFFFFF", "debounced");
+        json_add_param_int_(params,
+                            "min_brightness_pct",
+                            "Мин. яркость",
+                            "Яркость при спокойствии (когда почти не движешься). Если слишком тускло — увеличьте. Если хочется экономить батарею или не слепить — уменьшите.",
+                            0,
+                            100,
+                            1,
+                            10,
+                            "pct",
+                            "debounced");
+        json_add_param_int_(params,
+                            "max_brightness_pct",
+                            "Макс. яркость",
+                            "Яркость при активном движении. Реальная яркость всё равно ограничивается глобальным max_brightness_pct. Если хочется ярче на скорости — увеличьте, но помните про батарею.",
+                            0,
+                            100,
+                            1,
+                            100,
+                            "pct",
+                            "debounced");
+        json_add_param_int_(params,
+                            "sensitivity_pct",
+                            "Чувствительность",
+                            "Определяет, насколько быстро меняется яркость от движения. Чем выше чувствительность, тем сильнее реакция на небольшие движения. Если яркость прыгает от мелких трясок — уменьшите. Если почти не меняется — увеличьте.",
+                            0,
+                            100,
+                            1,
+                            60,
+                            "pct",
+                            "debounced");
         add_mode("dynamic_brightness_up", "Динамика: яркость ↑", "Яркость растёт с интенсивностью", "dynamic", cJSON_Duplicate(params, 1));
         add_mode("dynamic_brightness_down", "Динамика: яркость ↓", "Яркость падает с интенсивностью", "dynamic", params);
     }
@@ -1128,6 +1293,12 @@ static esp_err_t api_settings_post_(httpd_req_t* req)
                 case SettingsCommandType::SetDynamicDirectionSensitivityPct:
                     r->cmds[r->cmd_count].dyn_dir_sensitivity_pct = (uint8_t)vv->valuedouble;
                     break;
+                case SettingsCommandType::SetDynamicDirectionMinBrightnessPct:
+                    r->cmds[r->cmd_count].dyn_dir_min_brightness_pct = (uint8_t)vv->valuedouble;
+                    break;
+                case SettingsCommandType::SetDynamicDirectionMaxBrightnessPct:
+                    r->cmds[r->cmd_count].dyn_dir_max_brightness_pct = (uint8_t)vv->valuedouble;
+                    break;
                 case SettingsCommandType::SetDynamicSpeedBrightnessPct:
                     r->cmds[r->cmd_count].dyn_speed_brightness_pct = (uint8_t)vv->valuedouble;
                     break;
@@ -1214,6 +1385,14 @@ static esp_err_t api_settings_post_(httpd_req_t* req)
             add_color(SettingsCommandType::SetDynamicDirectionColorBackward, cJSON_GetObjectItemCaseSensitive(values, "color_backward"));
             add_u8(SettingsCommandType::SetDynamicDirectionBrightnessPct, cJSON_GetObjectItemCaseSensitive(values, "brightness_pct"));
             add_u8(SettingsCommandType::SetDynamicDirectionSensitivityPct, cJSON_GetObjectItemCaseSensitive(values, "sensitivity_pct"));
+            add_u8(SettingsCommandType::SetDynamicDirectionMinBrightnessPct, cJSON_GetObjectItemCaseSensitive(values, "min_brightness_pct"));
+            add_u8(SettingsCommandType::SetDynamicDirectionMaxBrightnessPct, cJSON_GetObjectItemCaseSensitive(values, "max_brightness_pct"));
+            const cJSON* ab = cJSON_GetObjectItemCaseSensitive(values, "adaptive_brightness");
+            if (cJSON_IsBool(ab)) {
+                r->cmds[r->cmd_count].type = SettingsCommandType::SetDynamicDirectionAdaptiveBrightness;
+                r->cmds[r->cmd_count].dyn_dir_adaptive_brightness = cJSON_IsTrue(ab);
+                r->cmd_count++;
+            }
         } else if (strcmp(m, "dynamic_speed") == 0) {
             add_u8(SettingsCommandType::SetDynamicSpeedBrightnessPct, cJSON_GetObjectItemCaseSensitive(values, "brightness_pct"));
             add_u8(SettingsCommandType::SetDynamicSpeedSensitivityPct, cJSON_GetObjectItemCaseSensitive(values, "sensitivity_pct"));

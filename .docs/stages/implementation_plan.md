@@ -126,7 +126,9 @@
   - `brightness_pct`
   - `sensitivity_pct` (масштаб “скорости”, чтобы у ребёнка/взрослого поведение было одинаковым)
 - Для `DynamicDirection`:
-  - `brightness_pct`
+  - `brightness_pct` (когда адаптивная яркость выключена)
+  - `adaptive_brightness` (bool)
+  - `min_brightness_pct`, `max_brightness_pct`
   - `color_forward`, `color_backward`
   - `sensitivity_pct` (насколько “охотно” переходим в чистый forward/back)
 

@@ -14,6 +14,12 @@ namespace konki {
 // You can change them later without touching the overall architecture.
 static const float V_FORWARD_EST_MAX = 0.60f; // max abs value of v_forward_est_ (g*s), used for normalization/clamping
 
+// System-level tuning knobs for dynamic modes (debug/calibration).
+// These are NOT user settings (UI doesn't need to know), but help adapt to different mounting,
+// skating style, or IMU noise without rewriting formulas.
+static const float DYN_FORWARD_INPUT_GAIN = 1.8f;  // scales v_forward_disp_ before sensitivity shaping (direction/speed)
+static const float DYN_ACTIVITY_INPUT_GAIN = 1.0f; // scales activity_ before sensitivity shaping (brightness up/down)
+
 static uint8_t clamp_u8(uint32_t v, uint32_t lo, uint32_t hi)
 {
     if (v < lo) return (uint8_t)lo;
@@ -87,14 +93,54 @@ static bool rgb_equal(const konki_rgb8_t& a, const konki_rgb8_t& b)
     return (a.r == b.r) && (a.g == b.g) && (a.b == b.b);
 }
 
-static float sensitivity_to_gamma(uint8_t sensitivity_pct)
+typedef struct {
+    // gamma at sensitivity 0% and 100%
+    float gamma_lo; // low sensitivity (needs stronger motion)
+    float gamma_hi; // high sensitivity (reacts faster)
+
+    // how fast sensitivity influences the curve (0.5 = sqrt, 1.0 = linear)
+    float pct_exp;
+
+    // additional input gain (system-level)
+    float input_gain;
+} sensitivity_shaper_t;
+
+static float sensitivity_shape01(float x01, uint8_t sensitivity_pct, const sensitivity_shaper_t& sh)
 {
-    const float s = (float)clamp_u8(sensitivity_pct, 0, 100) / 100.0f;
-    // Map 0..100 to a perceptual curve strength.
-    // Low sensitivity => gamma > 1 (needs stronger motion to saturate).
-    // High sensitivity => gamma < 1 (reacts faster to small motion).
-    const float gamma = 2.2f - 1.7f * s; // 2.2..0.5
-    return clamp_f(gamma, 0.3f, 3.0f);
+    x01 = clamp_f(x01, 0.0f, 1.0f);
+    const float p = (float)clamp_u8(sensitivity_pct, 0, 100) / 100.0f;
+    const float pb = powf(p, (sh.pct_exp > 0.001f) ? sh.pct_exp : 1.0f);
+
+    // gamma decreases with sensitivity (more sensitive => smaller gamma)
+    float gamma = sh.gamma_lo + (sh.gamma_hi - sh.gamma_lo) * pb;
+    gamma = clamp_f(gamma, 0.05f, 6.0f);
+
+    const float x = clamp_f(x01 * sh.input_gain, 0.0f, 1.0f);
+    // NOTE: pow(x, gamma) with gamma<1 expands small inputs (more sensitive).
+    return clamp_f(powf(x, gamma), 0.0f, 1.0f);
+}
+
+static float sensitivity_shape_signed(float v_signed, uint8_t sensitivity_pct, const sensitivity_shaper_t& sh)
+{
+    const float v = clamp_f(v_signed, -1.0f, 1.0f);
+    const float mag = sensitivity_shape01(fabsf(v), sensitivity_pct, sh);
+    return copysignf(mag, v);
+}
+
+static uint8_t adaptive_brightness_pct(float activity01,
+                                       uint8_t sensitivity_pct,
+                                       uint8_t min_br_pct,
+                                       uint8_t max_br_pct,
+                                       const sensitivity_shaper_t& sh)
+{
+    float t = sensitivity_shape01(clamp_f(activity01, 0.0f, 1.0f), sensitivity_pct, sh); // 0..1
+    if (max_br_pct < min_br_pct) {
+        const uint8_t tmp = max_br_pct;
+        max_br_pct = min_br_pct;
+        min_br_pct = tmp;
+    }
+    const uint8_t br = (uint8_t)(min_br_pct + (uint8_t)((float)(max_br_pct - min_br_pct) * t + 0.5f));
+    return br;
 }
 
 Core::~Core()
@@ -147,6 +193,9 @@ void Core::init(const konki_platform_caps_t& caps)
     settings_.dyn_dir_color_backward = {255, 0, 0};
     settings_.dyn_dir_brightness_pct = 100;
     settings_.dyn_dir_sensitivity_pct = 60;
+    settings_.dyn_dir_adaptive_brightness = false;
+    settings_.dyn_dir_min_brightness_pct = 10;
+    settings_.dyn_dir_max_brightness_pct = 100;
 
     // DynamicSpeed defaults (MVP)
     settings_.dyn_speed_brightness_pct = 100;
@@ -227,7 +276,22 @@ void Core::tick(uint32_t now_ms, uint32_t dt_ms)
             render_color_cycle_(n, dt_ms);
             break;
         case ModeId::DynamicDirection:
-            mode_brightness_pct = settings_.dyn_dir_brightness_pct;
+            if (settings_.dyn_dir_adaptive_brightness) {
+                static const sensitivity_shaper_t sh = {
+                    .gamma_lo = 2.2f,
+                    .gamma_hi = 0.30f,
+                    .pct_exp = 0.50f,
+                    .input_gain = DYN_ACTIVITY_INPUT_GAIN,
+                };
+                mode_brightness_pct = adaptive_brightness_pct(
+                    activity_,
+                    settings_.dyn_dir_sensitivity_pct,
+                    settings_.dyn_dir_min_brightness_pct,
+                    settings_.dyn_dir_max_brightness_pct,
+                    sh);
+            } else {
+                mode_brightness_pct = settings_.dyn_dir_brightness_pct;
+            }
             render_dynamic_direction_(n, dt_ms);
             break;
         case ModeId::DynamicSpeed:
@@ -309,6 +373,13 @@ void Core::clamp_settings_()
     // DynamicDirection params
     settings_.dyn_dir_brightness_pct = clamp_u8(settings_.dyn_dir_brightness_pct, 0, 100);
     settings_.dyn_dir_sensitivity_pct = clamp_u8(settings_.dyn_dir_sensitivity_pct, 0, 100);
+    settings_.dyn_dir_min_brightness_pct = clamp_u8(settings_.dyn_dir_min_brightness_pct, 0, 100);
+    settings_.dyn_dir_max_brightness_pct = clamp_u8(settings_.dyn_dir_max_brightness_pct, 0, 100);
+    if (settings_.dyn_dir_min_brightness_pct > settings_.dyn_dir_max_brightness_pct) {
+        const uint8_t tmp = settings_.dyn_dir_min_brightness_pct;
+        settings_.dyn_dir_min_brightness_pct = settings_.dyn_dir_max_brightness_pct;
+        settings_.dyn_dir_max_brightness_pct = tmp;
+    }
 
     // DynamicSpeed params
     settings_.dyn_speed_brightness_pct = clamp_u8(settings_.dyn_speed_brightness_pct, 0, 100);
@@ -388,10 +459,17 @@ void Core::render_dynamic_direction_(uint32_t n, uint32_t dt_ms)
     const konki_rgb8_t c_forward = settings_.dyn_dir_color_forward;
 
     // v_forward_disp_ is already normalized to [-1..1].
-    const float gamma = sensitivity_to_gamma(settings_.dyn_dir_sensitivity_pct);
-    const float v = clamp_f(v_forward_disp_, -1.0f, 1.0f);
-    const float u = powf(fabsf(v), gamma); // 0..1
-    const float v_shaped = copysignf(u, v);
+    // Sensitivity shaping is shared with other dynamic modes.
+    // The curve is tuned so that the slider is useful across the whole 0..100 range.
+    // - low sensitivity: gamma > 1 (needs stronger motion)
+    // - high sensitivity: gamma < 1 (reacts even to small motion)
+    static const sensitivity_shaper_t sh = {
+        .gamma_lo = 2.2f,
+        .gamma_hi = 0.30f,
+        .pct_exp = 0.50f, // sqrt => "more effect earlier" vs linear
+        .input_gain = DYN_FORWARD_INPUT_GAIN,
+    };
+    const float v_shaped = sensitivity_shape_signed(v_forward_disp_, settings_.dyn_dir_sensitivity_pct, sh);
     const float t = smoothstep((v_shaped + 1.0f) * 0.5f); // 0..1
     const konki_rgb8_t c = rgb_lerp(c_backward, c_forward, t);
 
@@ -406,9 +484,14 @@ void Core::render_dynamic_speed_(uint32_t n, uint32_t dt_ms)
 
     // "Speed" is approximated by the magnitude of forward quasi-velocity.
     // 0 -> green, 1 -> red (via HSV hue 120..0).
-    const float gamma = sensitivity_to_gamma(settings_.dyn_speed_sensitivity_pct);
+    static const sensitivity_shaper_t sh = {
+        .gamma_lo = 2.2f,
+        .gamma_hi = 0.30f,
+        .pct_exp = 0.50f,
+        .input_gain = DYN_FORWARD_INPUT_GAIN,
+    };
     const float speed = clamp_f(fabsf(v_forward_disp_), 0.0f, 1.0f);
-    const float s = powf(speed, gamma);
+    const float s = sensitivity_shape01(speed, settings_.dyn_speed_sensitivity_pct, sh);
     const uint16_t hue = (uint16_t)(120.0f * (1.0f - s)); // 120=green, 60=yellow, 0=red
     const konki_rgb8_t c = hsv_to_rgb(hue, 255, 255);
 
@@ -422,8 +505,13 @@ uint8_t Core::render_dynamic_brightness_(uint32_t n, bool invert)
     const uint8_t min_br = settings_.dyn_brightness_min_pct; // when standing still (Up)
     const uint8_t max_br = settings_.dyn_brightness_max_pct; // when moving actively (Up)
 
-    const float gamma = sensitivity_to_gamma(settings_.dyn_brightness_sensitivity_pct);
-    float t = powf(clamp_f(activity_, 0.0f, 1.0f), gamma); // 0..1
+    static const sensitivity_shaper_t sh = {
+        .gamma_lo = 2.2f,
+        .gamma_hi = 0.30f,
+        .pct_exp = 0.50f,
+        .input_gain = DYN_ACTIVITY_INPUT_GAIN,
+    };
+    float t = sensitivity_shape01(clamp_f(activity_, 0.0f, 1.0f), settings_.dyn_brightness_sensitivity_pct, sh); // 0..1
     if (invert) t = 1.0f - t;
     uint8_t br = (uint8_t)(min_br + (uint8_t)((float)(max_br - min_br) * t + 0.5f));
 
@@ -660,6 +748,18 @@ ApplyStatus Core::apply_command(const settings_command_t& cmd)
             next.dyn_dir_sensitivity_pct = cmd.dyn_dir_sensitivity_pct;
             break;
         }
+        case SettingsCommandType::SetDynamicDirectionAdaptiveBrightness: {
+            next.dyn_dir_adaptive_brightness = cmd.dyn_dir_adaptive_brightness;
+            break;
+        }
+        case SettingsCommandType::SetDynamicDirectionMinBrightnessPct: {
+            next.dyn_dir_min_brightness_pct = cmd.dyn_dir_min_brightness_pct;
+            break;
+        }
+        case SettingsCommandType::SetDynamicDirectionMaxBrightnessPct: {
+            next.dyn_dir_max_brightness_pct = cmd.dyn_dir_max_brightness_pct;
+            break;
+        }
         case SettingsCommandType::SetDynamicSpeedBrightnessPct: {
             next.dyn_speed_brightness_pct = cmd.dyn_speed_brightness_pct;
             break;
@@ -721,6 +821,9 @@ ApplyStatus Core::apply_command(const settings_command_t& cmd)
         (!rgb_equal(settings_.dyn_dir_color_backward, prev.dyn_dir_color_backward)) ||
         (settings_.dyn_dir_brightness_pct != prev.dyn_dir_brightness_pct) ||
         (settings_.dyn_dir_sensitivity_pct != prev.dyn_dir_sensitivity_pct) ||
+        (settings_.dyn_dir_adaptive_brightness != prev.dyn_dir_adaptive_brightness) ||
+        (settings_.dyn_dir_min_brightness_pct != prev.dyn_dir_min_brightness_pct) ||
+        (settings_.dyn_dir_max_brightness_pct != prev.dyn_dir_max_brightness_pct) ||
         (settings_.dyn_speed_brightness_pct != prev.dyn_speed_brightness_pct) ||
         (settings_.dyn_speed_sensitivity_pct != prev.dyn_speed_sensitivity_pct) ||
         (!rgb_equal(settings_.dyn_brightness_color, prev.dyn_brightness_color)) ||
@@ -770,6 +873,9 @@ ApplyStatus Core::set_settings_snapshot(const user_settings_t& next_in)
         (!rgb_equal(settings_.dyn_dir_color_backward, prev.dyn_dir_color_backward)) ||
         (settings_.dyn_dir_brightness_pct != prev.dyn_dir_brightness_pct) ||
         (settings_.dyn_dir_sensitivity_pct != prev.dyn_dir_sensitivity_pct) ||
+        (settings_.dyn_dir_adaptive_brightness != prev.dyn_dir_adaptive_brightness) ||
+        (settings_.dyn_dir_min_brightness_pct != prev.dyn_dir_min_brightness_pct) ||
+        (settings_.dyn_dir_max_brightness_pct != prev.dyn_dir_max_brightness_pct) ||
         (settings_.dyn_speed_brightness_pct != prev.dyn_speed_brightness_pct) ||
         (settings_.dyn_speed_sensitivity_pct != prev.dyn_speed_sensitivity_pct) ||
         (!rgb_equal(settings_.dyn_brightness_color, prev.dyn_brightness_color)) ||

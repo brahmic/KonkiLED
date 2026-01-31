@@ -12,7 +12,7 @@
 
 ws2812_config_t ws2812_config = {
     .gpio_num = 10,
-    .led_count = 70,
+    .led_count = 10,
     .active_leds = 40,
     .brightness_pct = 70,
     .run_time_ms = 15000,

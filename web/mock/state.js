@@ -2,7 +2,7 @@ const started_at = Date.now();
 
 const schema = {
     schema_version: 1,
-    settings_version: 1,
+    settings_version: 2,
     device: {
         model: "KonkiLED",
         fw_version: "dev",
@@ -60,6 +60,7 @@ const schema = {
                     title: "Цвет",
                     type: "color",
                     default: "#FFFFFF",
+                    description: "Основной цвет заливки.",
                     persist: "debounced",
                 },
                 {
@@ -71,6 +72,7 @@ const schema = {
                     step: 1,
                     default: 100,
                     unit: "pct",
+                    description: "Итоговая яркость для статичного режима.",
                     persist: "debounced",
                 },
             ],
@@ -82,6 +84,17 @@ const schema = {
             ui_group: "effects",
             params: [
                 {
+                    name: "colors",
+                    title: "Цвета",
+                    type: "array",
+                    min_items: 2,
+                    max_items: 8,
+                    items: { type: "color" },
+                    default: ["#FF0000", "#00FF00", "#0000FF"],
+                    description: "Список цветов, которые будут сменяться по кругу.",
+                    persist: "debounced",
+                },
+                {
                     name: "interval_ms",
                     title: "Интервал",
                     type: "int",
@@ -90,6 +103,7 @@ const schema = {
                     step: 10,
                     default: 1200,
                     unit: "ms",
+                    description: "Интервал между сменой цветов.",
                     persist: "debounced",
                 },
                 {
@@ -101,6 +115,7 @@ const schema = {
                     step: 1,
                     default: 100,
                     unit: "pct",
+                    description: "Итоговая яркость для эффекта.",
                     persist: "debounced",
                 },
             ],
@@ -120,6 +135,7 @@ const schema = {
                     step: 1,
                     default: 30,
                     unit: "pct",
+                    description: "Скорость изменения радуги.",
                     persist: "debounced",
                 },
                 {
@@ -131,6 +147,7 @@ const schema = {
                     step: 1,
                     default: 100,
                     unit: "pct",
+                    description: "Итоговая яркость режима.",
                     persist: "debounced",
                 },
             ],
@@ -164,6 +181,7 @@ const schema = {
                     step: 1,
                     default: 100,
                     unit: "pct",
+                    description: "Используется, когда адаптивная яркость выключена.",
                     persist: "debounced",
                 },
                 {
@@ -175,6 +193,39 @@ const schema = {
                     step: 1,
                     default: 60,
                     unit: "pct",
+                    description: "Насколько быстро режим реагирует на смену направления.",
+                    persist: "debounced",
+                },
+                {
+                    name: "adaptive_brightness",
+                    title: "Адаптивная яркость",
+                    type: "bool",
+                    default: false,
+                    description: "Если включено, яркость зависит от активности.",
+                    persist: "debounced",
+                },
+                {
+                    name: "min_brightness_pct",
+                    title: "Мин. яркость",
+                    type: "int",
+                    min: 0,
+                    max: 100,
+                    step: 1,
+                    default: 10,
+                    unit: "pct",
+                    description: "Минимальная яркость при спокойствии.",
+                    persist: "debounced",
+                },
+                {
+                    name: "max_brightness_pct",
+                    title: "Макс. яркость",
+                    type: "int",
+                    min: 0,
+                    max: 100,
+                    step: 1,
+                    default: 100,
+                    unit: "pct",
+                    description: "Максимальная яркость при активном движении.",
                     persist: "debounced",
                 },
             ],
@@ -192,7 +243,7 @@ const schema = {
 
 const state = {
     active_mode: "rainbow",
-    settings_version: 1,
+    settings_version: 2,
     settings: {
         global: {
             user: {
@@ -206,6 +257,15 @@ const state = {
         rainbow: {
             speed_pct: 30,
             brightness_pct: 100,
+        },
+        dynamic_direction: {
+            color_forward: "#0060FF",
+            color_backward: "#FF0000",
+            brightness_pct: 100,
+            sensitivity_pct: 60,
+            adaptive_brightness: false,
+            min_brightness_pct: 10,
+            max_brightness_pct: 100,
         },
     },
     persist_state: {

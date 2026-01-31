@@ -254,8 +254,11 @@ SPA при старте делает `GET /api/schema` и по нему стро
         "params": [
           { "name": "color_forward", "title": "Цвет вперёд", "type": "color", "default": "#0060FF", "persist": "debounced" },
           { "name": "color_backward", "title": "Цвет назад", "type": "color", "default": "#FF0000", "persist": "debounced" },
-          { "name": "brightness_pct", "title": "Яркость", "type": "int", "min": 0, "max": 100, "step": 1, "default": 100, "unit": "pct", "persist": "debounced" },
-          { "name": "sensitivity_pct", "title": "Чувствительность", "type": "int", "min": 0, "max": 100, "step": 1, "default": 60, "unit": "pct", "persist": "debounced" }
+          { "name": "brightness_pct", "title": "Яркость", "type": "int", "min": 0, "max": 100, "step": 1, "default": 100, "unit": "pct", "persist": "debounced", "description": "Используется, когда «адаптивная яркость» выключена." },
+          { "name": "sensitivity_pct", "title": "Чувствительность", "type": "int", "min": 0, "max": 100, "step": 1, "default": 60, "unit": "pct", "persist": "debounced" },
+          { "name": "adaptive_brightness", "title": "Адаптивная яркость", "type": "bool", "default": false, "persist": "debounced", "description": "Если включено, яркость зависит от активности." },
+          { "name": "min_brightness_pct", "title": "Мин. яркость", "type": "int", "min": 0, "max": 100, "step": 1, "default": 10, "unit": "pct", "persist": "debounced" },
+          { "name": "max_brightness_pct", "title": "Макс. яркость", "type": "int", "min": 0, "max": 100, "step": 1, "default": 100, "unit": "pct", "persist": "debounced" }
         ]
       },
       {
@@ -547,6 +550,7 @@ WebSocket для телеметрии и будущих событий.
 {
   "name": "speed_pct",
   "title": "Скорость",
+  "description": "Пояснение для пользователя (1–4 предложения). Опционально.",
   "type": "int",
   "min": 0,
   "max": 100,
@@ -563,6 +567,7 @@ WebSocket для телеметрии и будущих событий.
 ### Поля
 - `name`: техническое имя параметра, уникально в рамках режима.
 - `title`: отображаемое название.
+- `description` *(опционально)*: короткое пояснение «что делает параметр» человеческим языком (для UI/подсказок).
 - `type`: `int` | `float` | `bool` | `string` | `color` | `enum` | `array`.
 - `min`, `max`, `step`: для числовых типов.
 - `default`: значение по умолчанию.
