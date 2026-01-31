@@ -183,6 +183,7 @@ public:
     uint32_t settings_revision() const;
     user_settings_t settings_snapshot() const;
     ApplyStatus apply_command(const settings_command_t& cmd);
+    ApplyStatus set_settings_snapshot(const user_settings_t& settings);
 
     void on_imu_sample(const konki_imu_sample_t& sample);
     motion_metrics_t motion_snapshot() const;

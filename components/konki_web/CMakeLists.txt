@@ -1,0 +1,23 @@
+idf_component_register(
+    SRCS
+        "konki_web.cpp"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        konki_core
+        konki_platform
+    PRIV_REQUIRES
+        esp_app_format
+        esp_http_server
+        esp_wifi
+        esp_event
+        esp_netif
+        esp_timer
+        esp_system
+        nvs_flash
+        lwip
+        json
+        joltwallet__littlefs
+        log
+)
+

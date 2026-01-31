@@ -4,6 +4,8 @@ idf_component_register(
     PRIV_REQUIRES
         konki_core
         konki_platform
+        konki_web
+        esp_driver_tsens
         freertos
         log
     INCLUDE_DIRS

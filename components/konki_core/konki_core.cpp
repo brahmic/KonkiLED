@@ -736,5 +736,54 @@ ApplyStatus Core::apply_command(const settings_command_t& cmd)
     return ApplyStatus::Applied;
 }
 
+ApplyStatus Core::set_settings_snapshot(const user_settings_t& next_in)
+{
+    // Used by app layer to apply persisted settings at boot (NVS) or to apply a full snapshot.
+    // It is intentionally "atomic" from the caller perspective.
+    const user_settings_t prev = settings_;
+    settings_ = next_in;
+    clamp_settings_();
+
+    bool cc_colors_changed = false;
+    for (uint32_t i = 0; i < (uint32_t)kColorCycleMaxColors; i++) {
+        if (!rgb_equal(settings_.color_cycle_colors[i], prev.color_cycle_colors[i])) {
+            cc_colors_changed = true;
+            break;
+        }
+    }
+
+    const bool changed =
+        (settings_.led_count != prev.led_count) ||
+        (settings_.max_brightness_pct != prev.max_brightness_pct) ||
+        (settings_.mode != prev.mode) ||
+        (settings_.forward_axis != prev.forward_axis) ||
+        (settings_.forward_sign != prev.forward_sign) ||
+        (!rgb_equal(settings_.static_color, prev.static_color)) ||
+        (settings_.static_brightness_pct != prev.static_brightness_pct) ||
+        (settings_.color_cycle_interval_ms != prev.color_cycle_interval_ms) ||
+        (settings_.color_cycle_brightness_pct != prev.color_cycle_brightness_pct) ||
+        (settings_.color_cycle_color_count != prev.color_cycle_color_count) ||
+        cc_colors_changed ||
+        (settings_.rainbow_brightness_pct != prev.rainbow_brightness_pct) ||
+        (settings_.rainbow_speed_pct != prev.rainbow_speed_pct) ||
+        (!rgb_equal(settings_.dyn_dir_color_forward, prev.dyn_dir_color_forward)) ||
+        (!rgb_equal(settings_.dyn_dir_color_backward, prev.dyn_dir_color_backward)) ||
+        (settings_.dyn_dir_brightness_pct != prev.dyn_dir_brightness_pct) ||
+        (settings_.dyn_dir_sensitivity_pct != prev.dyn_dir_sensitivity_pct) ||
+        (settings_.dyn_speed_brightness_pct != prev.dyn_speed_brightness_pct) ||
+        (settings_.dyn_speed_sensitivity_pct != prev.dyn_speed_sensitivity_pct) ||
+        (!rgb_equal(settings_.dyn_brightness_color, prev.dyn_brightness_color)) ||
+        (settings_.dyn_brightness_min_pct != prev.dyn_brightness_min_pct) ||
+        (settings_.dyn_brightness_max_pct != prev.dyn_brightness_max_pct) ||
+        (settings_.dyn_brightness_sensitivity_pct != prev.dyn_brightness_sensitivity_pct);
+
+    if (!changed) {
+        return ApplyStatus::NoChange;
+    }
+
+    settings_revision_++;
+    return ApplyStatus::Applied;
+}
+
 } // namespace konki
 

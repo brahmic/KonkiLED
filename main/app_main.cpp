@@ -6,19 +6,25 @@
 
 #include <inttypes.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
 
 #include "esp_log.h"
+#include "esp_system.h"
+
+#include "driver/temperature_sensor.h"
 
 #include "konki_core.hpp"
 #include "konki_platform.h"
+#include "konki_web.hpp"
 
 static const char* TAG = "KonkiLED";
 
 static QueueHandle_t s_imu_queue = NULL;
+static QueueHandle_t s_web_req_queue = NULL;
 
 // Временная опция для отладки UX: короткая "вспышка" при переключении режима.
 // Выключить можно, поставив false.
@@ -158,16 +164,49 @@ extern "C" void app_main(void)
         }
     }
 
-    // Дефолты MVP для Stage 3: режим + глобальный ограничитель максимальной яркости.
-    konki::settings_command_t cmd = {};
-    cmd.type = konki::SettingsCommandType::SetMode;
-    cmd.mode = konki::ModeId::DynamicSpeed;
-    (void)core.apply_command(cmd);
+    // --- Web (Wi-Fi + HTTP + LittleFS + API) ---
+    s_web_req_queue = xQueueCreate(8, sizeof(konki::web::request_t*));
+    if (s_web_req_queue == NULL) {
+        ESP_LOGE(TAG, "OOM: can't create web request queue");
+    }
 
-    cmd = {};
-    cmd.type = konki::SettingsCommandType::SetMaxBrightnessPct;
-    cmd.max_brightness_pct = 80;
-    (void)core.apply_command(cmd);
+    // Load persisted settings (best-effort).
+    (void)konki::web::nvs_init_once();
+    konki::web::system_settings_t system_applied = {};
+    (void)konki::web::nvs_load_system_settings(&system_applied);
+    if (system_applied.wifi_ssid[0] == '\0') {
+        strncpy(system_applied.wifi_ssid, "KonkiLED", sizeof(system_applied.wifi_ssid));
+        system_applied.wifi_ssid[sizeof(system_applied.wifi_ssid) - 1] = '\0';
+    }
+    konki::web::system_settings_t system_staged = system_applied;
+
+    konki::user_settings_t saved_user = {};
+    const bool has_saved_user = konki::web::nvs_load_user_settings(&saved_user);
+    if (has_saved_user) {
+        (void)core.set_settings_snapshot(saved_user);
+        ESP_LOGI(TAG, "loaded user settings from NVS");
+    } else {
+        // Дефолты MVP: режим + глобальный ограничитель максимальной яркости.
+        konki::settings_command_t cmd = {};
+        cmd.type = konki::SettingsCommandType::SetMode;
+        cmd.mode = konki::ModeId::DynamicSpeed;
+        (void)core.apply_command(cmd);
+
+        cmd = {};
+        cmd.type = konki::SettingsCommandType::SetMaxBrightnessPct;
+        cmd.max_brightness_pct = 80;
+        (void)core.apply_command(cmd);
+    }
+
+    const bool web_ok = (s_web_req_queue != NULL) &&
+                        konki::web::start({
+                            .request_queue = s_web_req_queue,
+                            .fs_partition_label = "storage",
+                            .fs_base_path = "/www",
+                            .ap_ssid_default = "KonkiLED",
+                            .system_initial = system_applied,
+                        });
+    ESP_LOGI(TAG, "web=%d", (int)web_ok);
 
     if (caps.has_imu) {
         s_imu_queue = xQueueCreate(1, sizeof(konki_imu_sample_t));
@@ -178,8 +217,55 @@ extern "C" void app_main(void)
         }
     }
 
+    // CPU temperature sensor (optional telemetry for Web UI)
+    temperature_sensor_handle_t tsens = NULL;
+    float cpu_temp_c = 0.0f;
+    bool cpu_temp_valid = false;
+    uint32_t last_cpu_temp_ms = 0;
+    {
+        const temperature_sensor_config_t tsens_cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(0, 80);
+        if (temperature_sensor_install(&tsens_cfg, &tsens) == ESP_OK) {
+            (void)temperature_sensor_enable(tsens);
+            ESP_LOGI(TAG, "tsens: enabled");
+        } else {
+            ESP_LOGW(TAG, "tsens: not available");
+        }
+    }
+
     uint32_t last_effect_ms = konki_platform_now_ms();
     uint32_t last_motion_log_ms = last_effect_ms;
+    uint32_t last_web_snapshot_ms = last_effect_ms;
+
+    // Persist (NVS): user = debounced, system = manual (commit)
+    bool user_dirty = false;
+    bool user_saving = false;
+    bool system_dirty = false;
+    uint32_t user_save_deadline_ms = 0;
+    const uint32_t user_debounce_ms = 2500;
+
+    konki_imu_sample_t last_imu = {};
+    bool has_last_imu = false;
+
+    uint32_t reboot_at_ms = 0;
+
+    // Первичный снапшот для Web API (чтобы GET сразу отдавал корректные данные).
+    if (web_ok) {
+        konki::web::snapshot_t snap = {};
+        snap.caps = caps;
+        snap.settings_revision = core.settings_revision();
+        snap.user = core.settings_snapshot();
+        snap.system = system_staged;
+        snap.persist.user_dirty = user_dirty;
+        snap.persist.user_saving = user_saving;
+        snap.persist.system_dirty = system_dirty;
+        snap.motion = core.motion_snapshot();
+        snap.last_imu = last_imu;
+        snap.has_last_imu = has_last_imu;
+        snap.cpu_temp_c = cpu_temp_c;
+        snap.cpu_temp_valid = cpu_temp_valid;
+        konki::web::update_snapshot(snap);
+        last_web_snapshot_ms = last_effect_ms;
+    }
     while (true) {
         // Кнопка -> переключение режима (single-writer: изменения применяет app через команды).
         if (caps.has_button) {
@@ -192,6 +278,11 @@ extern "C" void app_main(void)
                     c.mode = next_mode(s.mode);
                     (void)core.apply_command(c);
                     ESP_LOGI(TAG, "mode -> %d", (int)c.mode);
+
+                    // Persist user settings with debounce
+                    user_dirty = true;
+                    user_saving = true;
+                    user_save_deadline_ms = ev.timestamp_ms + user_debounce_ms;
 
                     // Вспышка (100 мс) после нажатия: показываем красный, с учётом max_brightness_pct.
                     if (kModeSwitchFlashEnabled && s_flash_frame != NULL) {
@@ -213,11 +304,94 @@ extern "C" void app_main(void)
             konki_imu_sample_t s = {};
             if (xQueueReceive(s_imu_queue, &s, 0) == pdTRUE) {
                 core.on_imu_sample(s);
+                last_imu = s;
+                has_last_imu = true;
             }
         }
 
         // Цикл эффекта (30–60 FPS): рендер + вывод на ленту.
         const uint32_t now_ms = konki_platform_now_ms();
+
+        // CPU temp sampling (slow)
+        if (tsens != NULL && (now_ms - last_cpu_temp_ms) >= 1000) {
+            float t = 0.0f;
+            if (temperature_sensor_get_celsius(tsens, &t) == ESP_OK) {
+                cpu_temp_c = t;
+                cpu_temp_valid = true;
+            } else {
+                cpu_temp_valid = false;
+            }
+            last_cpu_temp_ms = now_ms;
+        }
+
+        // Process web requests (POST /api/*) produced by konki_web.
+        if (s_web_req_queue != NULL) {
+            konki::web::request_t* r = nullptr;
+            while (xQueueReceive(s_web_req_queue, &r, 0) == pdTRUE) {
+                bool ok = true;
+
+                // Apply core commands (user scope => debounced persist).
+                for (uint32_t i = 0; i < r->cmd_count; i++) {
+                    const konki::ApplyStatus st2 = core.apply_command(r->cmds[i]);
+                    if (st2 == konki::ApplyStatus::Invalid) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok && r->cmd_count > 0) {
+                    user_dirty = true;
+                    user_saving = true;
+                    user_save_deadline_ms = now_ms + user_debounce_ms;
+                }
+
+                // Stage system settings (manual persist).
+                if (r->has_wifi_ssid) {
+                    strncpy(system_staged.wifi_ssid, r->wifi_ssid, sizeof(system_staged.wifi_ssid));
+                    system_staged.wifi_ssid[sizeof(system_staged.wifi_ssid) - 1] = '\0';
+                    system_dirty = true;
+                }
+
+                // Actions
+                if (r->action_settings_commit_system) {
+                    if (konki::web::nvs_save_system_settings(system_staged)) {
+                        system_applied = system_staged;
+                        system_dirty = false;
+                        konki::web::apply_system_settings(system_applied);
+                    } else {
+                        ok = false;
+                    }
+                }
+                if (r->action_reboot) {
+                    reboot_at_ms = now_ms + 250;
+                }
+
+                const uint32_t rev = core.settings_revision();
+                if (!ok) {
+                    konki::web::reply_error(r, "INTERNAL", "apply failed", rev);
+                } else {
+                    konki::web::reply_ok(r, rev, r->persist);
+                }
+            }
+        }
+
+        // Debounced NVS save for user settings.
+        if (user_dirty && user_save_deadline_ms != 0 && now_ms >= user_save_deadline_ms) {
+            const konki::user_settings_t s = core.settings_snapshot();
+            if (konki::web::nvs_save_user_settings(s)) {
+                user_dirty = false;
+                user_saving = false;
+            } else {
+                user_saving = false;
+            }
+            user_save_deadline_ms = 0;
+        }
+
+        // Scheduled reboot (after sending HTTP response)
+        if (reboot_at_ms != 0 && now_ms >= reboot_at_ms) {
+            ESP_LOGW(TAG, "reboot...");
+            esp_restart();
+        }
+
         if ((now_ms - last_effect_ms) >= 30) {
             const uint32_t dt_ms = now_ms - last_effect_ms;
             last_effect_ms = now_ms;
@@ -228,6 +402,25 @@ extern "C" void app_main(void)
             } else {
                 core.tick(now_ms, dt_ms);
             }
+        }
+
+        // Update web snapshot (cheap, throttled).
+        if (web_ok && (now_ms - last_web_snapshot_ms) >= 100) {
+            konki::web::snapshot_t snap = {};
+            snap.caps = caps;
+            snap.settings_revision = core.settings_revision();
+            snap.user = core.settings_snapshot();
+            snap.system = system_staged;
+            snap.persist.user_dirty = user_dirty;
+            snap.persist.user_saving = user_saving;
+            snap.persist.system_dirty = system_dirty;
+            snap.motion = core.motion_snapshot();
+            snap.last_imu = last_imu;
+            snap.has_last_imu = has_last_imu;
+            snap.cpu_temp_c = cpu_temp_c;
+            snap.cpu_temp_valid = cpu_temp_valid;
+            konki::web::update_snapshot(snap);
+            last_web_snapshot_ms = now_ms;
         }
 
         // Отладка motion-метрик (Gate 4): не слишком часто.

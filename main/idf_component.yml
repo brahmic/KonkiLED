@@ -15,6 +15,7 @@ dependencies:
   #   # All dependencies of `main` are public by default.
   #   public: true
   # WS2812B/адресная лента
-  espressif/led_strip: "^3.0.2"
+  espressif/led_strip: ^3.0.2
   # MPU6050 (I2C) — готовый драйвер, чтобы ускорить MVP
-  espressif/mpu6050: "^1.2.0"
+  espressif/mpu6050: ^1.2.0
+  joltwallet/littlefs: '*'
