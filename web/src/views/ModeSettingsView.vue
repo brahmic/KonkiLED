@@ -33,7 +33,7 @@ const {
 
 <template>
         <div class="mb-6">
-            <div class="flex flex-row items-start justify-between gap-3 space-y-0">
+            <div class="flex flex-row items-center justify-between gap-3 space-y-0">
                 <div>
                     <CardTitle>Настройка режима</CardTitle>                    
                 </div>
@@ -71,6 +71,9 @@ const {
                         <div>
                             <div class="text-sm font-semibold text-slate-100">
                                 {{ getDisplayTitle(param) }}
+                            </div>
+                            <div v-if="param.description" class="mt-1 text-xs text-slate-500">
+                                {{ param.description }}
                             </div>
                         </div>
                         <div class="text-xs text-slate-400">
