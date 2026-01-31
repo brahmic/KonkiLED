@@ -15,18 +15,19 @@
 web/
   src/
     api/
-      client.ts        # fetch/timeout/retry/error normalize
-      endpoints.ts     # функции под конкретные API
-      types.ts         # типы/DTO и контракты
+      client.js        # fetch/timeout/retry/error normalize
+      services.js      # сервисы под доменные задачи
+      index.js         # фабрика API-клиента
+      types.js         # DTO и контракты
     components/
       ui/              # базовые элементы: Button, Select, Slider
     features/
       settings/        # экран/виджеты настроек
     state/
-      settingsStore.ts # единый источник правды для UI
+      settingsStore.js # единый источник правды для UI
     utils/
-      errors.ts        # формат ошибок, helpers
-    app.ts             # композиция приложения
+      errors.js        # формат ошибок, helpers
+    app.js             # композиция приложения
   public/
   dist/                # build output (не коммитится)
 ```
@@ -63,6 +64,17 @@ UI не обрабатывает `fetch` напрямую, только чита
 - `dist/` копируется в FS-раздел (SPIFFS/LittleFS).
 - HTTP сервер ESP32 отдаёт статику и делает SPA fallback на `index.html`.
 
+### Стек
+- Vite + Vue 3
+- UnoCSS
+- VueUse
+- shadcn-vue (адаптация под UnoCSS)
+
+### Запуск (локально)
+```
+npm install
+npm run dev
+```
 ### Примеры юзкейсов
 1) **Изменить яркость**
    - UI → `settingsStore.setBrightness(...)`

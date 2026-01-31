@@ -13,4 +13,5 @@
 - `hardware/` — питание, пины, подключение.
 - `build/` — сборка/прошивка/типовые проблемы.
 - `decisions/` — короткие архитектурные решения (ADR‑lite).
+- `layers/app/web/` — Web UI (HTTP server, SPA fallback, LittleFS, API, SSE).
 
