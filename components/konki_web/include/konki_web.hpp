@@ -64,6 +64,7 @@ typedef struct {
 
     // CPU temperature telemetry (optional)
     float cpu_temp_c;
+    bool cpu_temp_available;
     bool cpu_temp_valid;
 } snapshot_t;
 

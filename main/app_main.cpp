@@ -122,14 +122,14 @@ extern "C" void app_main(void)
     const konki_board_config_t cfg = {
         // LED (WS2812B)
         .led_data_gpio = 10,
-        .led_count_physical = 60,
+        .led_count_physical =8,
         .led_color_order = KONKI_LED_COLOR_ORDER_GRB,
 
         // I2C / MPU6050 (рекомендуемые пины для ESP32-C3 SuperMini)
         .i2c_port = 0,
         .i2c_sda_gpio = 6,
         .i2c_scl_gpio = 7,
-        .i2c_freq_hz = 400000,
+        .i2c_freq_hz = 200000,
         // Адрес I2C (7-бит): AD0=GND -> 0x68, AD0=VCC -> 0x69
         .mpu_i2c_addr = 0x68,
         .mpu_acce_fs = KONKI_MPU_ACCE_FS_4G,
@@ -220,14 +220,17 @@ extern "C" void app_main(void)
     // CPU temperature sensor (optional telemetry for Web UI)
     temperature_sensor_handle_t tsens = NULL;
     float cpu_temp_c = 0.0f;
+    bool cpu_temp_available = false;
     bool cpu_temp_valid = false;
     uint32_t last_cpu_temp_ms = 0;
     {
         const temperature_sensor_config_t tsens_cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(0, 80);
         if (temperature_sensor_install(&tsens_cfg, &tsens) == ESP_OK) {
             (void)temperature_sensor_enable(tsens);
+            cpu_temp_available = true;
             ESP_LOGI(TAG, "tsens: enabled");
         } else {
+            cpu_temp_available = false;
             ESP_LOGW(TAG, "tsens: not available");
         }
     }
@@ -262,6 +265,7 @@ extern "C" void app_main(void)
         snap.last_imu = last_imu;
         snap.has_last_imu = has_last_imu;
         snap.cpu_temp_c = cpu_temp_c;
+        snap.cpu_temp_available = cpu_temp_available;
         snap.cpu_temp_valid = cpu_temp_valid;
         konki::web::update_snapshot(snap);
         last_web_snapshot_ms = last_effect_ms;
@@ -418,6 +422,7 @@ extern "C" void app_main(void)
             snap.last_imu = last_imu;
             snap.has_last_imu = has_last_imu;
             snap.cpu_temp_c = cpu_temp_c;
+            snap.cpu_temp_available = cpu_temp_available;
             snap.cpu_temp_valid = cpu_temp_valid;
             konki::web::update_snapshot(snap);
             last_web_snapshot_ms = now_ms;

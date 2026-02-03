@@ -19,7 +19,7 @@ const router = useRouter();
 
 const {
     modeSchema,
-    paramsList,
+    renderParams,
     form,
     goBack,
     isNumericParam,
@@ -28,6 +28,11 @@ const {
     valueToLogScale,
     getDisplayTitle,
     formatDisplayValue,
+    isBrightnessParam,
+    isAdaptiveEnabled,
+    formatBrightnessValue,
+    getRangeValues,
+    setRangeValues,
 } = useModeSettings({ api, store, route, router });
 </script>
 
@@ -63,7 +68,7 @@ const {
             </div>
             <div v-else class="space-y-6">
                 <div
-                    v-for="param in paramsList"
+                    v-for="param in renderParams"
                     :key="param.name"
                     class="rounded-lg border border-slate-800 bg-slate-950 p-4"
                 >
@@ -75,15 +80,56 @@ const {
                             <div v-if="param.description" class="mt-1 text-xs text-slate-500">
                                 {{ param.description }}
                             </div>
+                            <div
+                                v-if="isBrightnessParam(param) && isAdaptiveEnabled(param, form)"
+                                class="mt-1 space-y-1 text-xs text-slate-500"
+                            >
+                                <div v-if="param.minDescription">
+                                    Мин: {{ param.minDescription }}
+                                </div>
+                                <div v-if="param.maxDescription">
+                                    Макс: {{ param.maxDescription }}
+                                </div>
+                            </div>
                         </div>
                         <div class="text-xs text-slate-400">
-                            {{ formatDisplayValue(param, form[param.name]) }}
+                            <span v-if="isBrightnessParam(param)">
+                                {{ formatBrightnessValue(param, form) }}
+                            </span>
+                            <span v-else>
+                                {{ formatDisplayValue(param, form[param.name]) }}
+                            </span>
                         </div>
                     </div>
 
                     <div class="mt-3">
                         <Slider
-                            v-if="isNumericParam(param) && isLogScaledParam(param)"
+                            v-if="isBrightnessParam(param) && isAdaptiveEnabled(param, form)"
+                            :model-value="getRangeValues(param, form)"
+                            :min="param.min ?? 0"
+                            :max="param.max ?? 100"
+                            :step="param.step ?? 1"
+                            @update:modelValue="(val) => setRangeValues(param, val, form)"
+                        />
+
+                        <Slider
+                            v-else-if="isBrightnessParam(param)"
+                            v-model="form[param.valueField]"
+                            :min="param.min ?? 0"
+                            :max="param.max ?? 100"
+                            :step="param.step ?? 1"
+                        />
+
+                        <label
+                            v-if="isBrightnessParam(param)"
+                            class="mt-3 flex items-center gap-2 text-sm text-slate-200"
+                        >
+                            <input v-model="form[param.adaptiveField]" type="checkbox" />
+                            Адаптивная
+                        </label>
+
+                        <Slider
+                            v-else-if="isNumericParam(param) && isLogScaledParam(param)"
                             :model-value="valueToLogScale(param, form[param.name])"
                             :min="0"
                             :max="100"

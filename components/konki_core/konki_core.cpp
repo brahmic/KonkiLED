@@ -164,7 +164,7 @@ void Core::init(const konki_platform_caps_t& caps)
 
     // Defaults for MVP (Gate 3): simple rainbow with a global brightness limiter.
     settings_.led_count = (caps_.led_count_physical != 0) ? caps_.led_count_physical : 0;
-    settings_.max_brightness_pct = 30; // safe default
+    settings_.max_brightness_pct = 100; // safe default
     settings_.mode = ModeId::Rainbow;
     settings_.forward_axis = ForwardAxis::Y;
     settings_.forward_sign = 1;

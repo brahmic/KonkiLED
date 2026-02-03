@@ -15,6 +15,12 @@ const PARAM_DISPLAY_OVERRIDES = {
         fromDisplay: (value) => value * 1000,
     },
 };
+const BRIGHTNESS_FIELDS = {
+    adaptive: "adaptive_brightness",
+    value: "brightness_pct",
+    min: "min_brightness_pct",
+    max: "max_brightness_pct",
+};
 
 function isNumericParam(param) {
     return param?.type === "int" || param?.type === "float";
@@ -70,12 +76,107 @@ function formatDisplayValue(param, value) {
     return numeric;
 }
 
+function createBrightnessParam(byName) {
+    const valueParam = byName.get(BRIGHTNESS_FIELDS.value);
+    const adaptiveParam = byName.get(BRIGHTNESS_FIELDS.adaptive);
+    const minParam = byName.get(BRIGHTNESS_FIELDS.min);
+    const maxParam = byName.get(BRIGHTNESS_FIELDS.max);
+    if (!valueParam || !adaptiveParam || !minParam || !maxParam) return null;
+
+    return {
+        type: "brightness",
+        name: "brightness_block",
+        title: "Яркость",
+        description: valueParam.description ?? null,
+        minDescription: minParam.description ?? null,
+        maxDescription: maxParam.description ?? null,
+        unit: valueParam.unit ?? null,
+        adaptiveField: BRIGHTNESS_FIELDS.adaptive,
+        valueField: BRIGHTNESS_FIELDS.value,
+        minField: BRIGHTNESS_FIELDS.min,
+        maxField: BRIGHTNESS_FIELDS.max,
+        min: minParam.min ?? 0,
+        max: maxParam.max ?? 100,
+        step: minParam.step ?? valueParam.step ?? 1,
+        valueParam,
+        minParam,
+        maxParam,
+    };
+}
+
+function buildRenderParams(params) {
+    if (!params?.length) return [];
+    const byName = new Map(params.map((param) => [param.name, param]));
+    const brightnessParam = createBrightnessParam(byName);
+    const result = [];
+
+    for (const param of params) {
+        if (brightnessParam) {
+            if (param.name === BRIGHTNESS_FIELDS.value) {
+                result.push(brightnessParam);
+                continue;
+            }
+            if (
+                param.name === BRIGHTNESS_FIELDS.adaptive
+                || param.name === BRIGHTNESS_FIELDS.min
+                || param.name === BRIGHTNESS_FIELDS.max
+            ) {
+                continue;
+            }
+        }
+        result.push(param);
+    }
+
+    return result;
+}
+
+function getRangeValues(param, values) {
+    const minValue = Number(values?.[param.minField] ?? param.min ?? 0);
+    const maxValue = Number(values?.[param.maxField] ?? param.max ?? minValue);
+    return [Math.min(minValue, maxValue), Math.max(minValue, maxValue)];
+}
+
+function setRangeValues(param, values, form) {
+    if (!Array.isArray(values)) return;
+    let [minValue, maxValue] = values;
+    if (minValue > maxValue) {
+        [minValue, maxValue] = [maxValue, minValue];
+    }
+    form[param.minField] = minValue;
+    form[param.maxField] = maxValue;
+}
+
+function formatRangeValue(param, values, minParam, maxParam) {
+    if (!param?.minField || !param?.maxField) return "—";
+    const minValue = formatDisplayValue(minParam, values?.[param.minField]);
+    const maxValue = formatDisplayValue(maxParam, values?.[param.maxField]);
+    if (minValue === "—" && maxValue === "—") return "—";
+    return `${minValue}–${maxValue}`;
+}
+
+function isBrightnessParam(param) {
+    return param?.type === "brightness";
+}
+
+function isAdaptiveEnabled(param, values) {
+    return Boolean(values?.[param.adaptiveField]);
+}
+
+function formatBrightnessValue(param, values) {
+    if (!param) return "—";
+    if (isAdaptiveEnabled(param, values)) {
+        return formatRangeValue(param, values, param.minParam, param.maxParam);
+    }
+    return formatDisplayValue(param.valueParam, values?.[param.valueField]);
+}
+
 export function useModeSettings({ api, store, route, router }) {
     const modeName = computed(() => String(route.params.mode ?? ""));
     const modeSchema = computed(() =>
         (store.schema?.modes ?? []).find((mode) => mode.name === modeName.value)
     );
     const paramsList = computed(() => modeSchema.value?.params ?? []);
+    const renderParams = computed(() => buildRenderParams(paramsList.value));
 
     const form = reactive({});
     const ready = ref(false);
@@ -132,6 +233,7 @@ export function useModeSettings({ api, store, route, router }) {
         modeName,
         modeSchema,
         paramsList,
+        renderParams,
         form,
         goBack,
         isNumericParam,
@@ -140,5 +242,10 @@ export function useModeSettings({ api, store, route, router }) {
         valueToLogScale,
         getDisplayTitle,
         formatDisplayValue,
+        isBrightnessParam,
+        isAdaptiveEnabled,
+        formatBrightnessValue,
+        getRangeValues,
+        setRangeValues,
     };
 }

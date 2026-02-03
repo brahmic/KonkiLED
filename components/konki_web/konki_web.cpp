@@ -51,6 +51,10 @@ static snapshot_t s_snapshot = {};
 
 static system_settings_t s_system_runtime = {}; // current (applied) system settings
 
+// Allow only one active SSE stream to avoid resource exhaustion.
+static portMUX_TYPE s_sse_lock = portMUX_INITIALIZER_UNLOCKED;
+static bool s_sse_active = false;
+
 static uint32_t uptime_ms_()
 {
     return (uint32_t)(esp_timer_get_time() / 1000);
@@ -619,7 +623,7 @@ static esp_err_t api_state_get_(httpd_req_t* req)
     cJSON* tg = cJSON_CreateObject();
     {
         cJSON* cpu = cJSON_CreateObject();
-        cJSON_AddBoolToObject(cpu, "available", snap.cpu_temp_valid);
+        cJSON_AddBoolToObject(cpu, "available", snap.cpu_temp_available);
         cJSON_AddItemToObject(tg, "cpu", cpu);
         cJSON* imu = cJSON_CreateObject();
         cJSON_AddBoolToObject(imu, "available", snap.caps.has_imu);
@@ -1049,7 +1053,7 @@ static esp_err_t api_schema_get_(httpd_req_t* req)
         cJSON* cpu = cJSON_CreateObject();
         cJSON_AddStringToObject(cpu, "name", "cpu");
         cJSON_AddStringToObject(cpu, "title", "CPU");
-        cJSON_AddBoolToObject(cpu, "available", snap.cpu_temp_valid);
+        cJSON_AddBoolToObject(cpu, "available", snap.cpu_temp_available);
         cJSON_AddItemToArray(tg, cpu);
 
         cJSON* imu = cJSON_CreateObject();
@@ -1699,12 +1703,27 @@ static void sse_task_(void* arg)
 
     (void)httpd_resp_send_chunk(ctx->req, nullptr, 0);
     (void)httpd_req_async_handler_complete(ctx->req);
+    portENTER_CRITICAL(&s_sse_lock);
+    s_sse_active = false;
+    portEXIT_CRITICAL(&s_sse_lock);
     free(ctx);
     vTaskDelete(nullptr);
 }
 
 static esp_err_t api_telemetry_sse_get_(httpd_req_t* req)
 {
+    // Only one SSE client at a time (prevents task/memory exhaustion).
+    bool allow = false;
+    portENTER_CRITICAL(&s_sse_lock);
+    if (!s_sse_active) {
+        s_sse_active = true;
+        allow = true;
+    }
+    portEXIT_CRITICAL(&s_sse_lock);
+    if (!allow) {
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "sse busy");
+    }
+
     httpd_resp_set_type(req, "text/event-stream");
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
     httpd_resp_set_hdr(req, "Connection", "keep-alive");
@@ -1712,12 +1731,18 @@ static esp_err_t api_telemetry_sse_get_(httpd_req_t* req)
     httpd_req_t* async_req = nullptr;
     const esp_err_t err = httpd_req_async_handler_begin(req, &async_req);
     if (err != ESP_OK) {
+        portENTER_CRITICAL(&s_sse_lock);
+        s_sse_active = false;
+        portEXIT_CRITICAL(&s_sse_lock);
         return ESP_FAIL;
     }
 
     sse_ctx_t* ctx = (sse_ctx_t*)calloc(1, sizeof(sse_ctx_t));
     if (ctx == nullptr) {
         (void)httpd_req_async_handler_complete(async_req);
+        portENTER_CRITICAL(&s_sse_lock);
+        s_sse_active = false;
+        portEXIT_CRITICAL(&s_sse_lock);
         return ESP_ERR_NO_MEM;
     }
     ctx->req = async_req;
@@ -1727,6 +1752,9 @@ static esp_err_t api_telemetry_sse_get_(httpd_req_t* req)
     if (xTaskCreate(sse_task_, "sse", 4096, ctx, 5, nullptr) != pdPASS) {
         free(ctx);
         (void)httpd_req_async_handler_complete(async_req);
+        portENTER_CRITICAL(&s_sse_lock);
+        s_sse_active = false;
+        portEXIT_CRITICAL(&s_sse_lock);
         return ESP_FAIL;
     }
 
