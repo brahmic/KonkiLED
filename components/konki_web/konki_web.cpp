@@ -1111,7 +1111,7 @@ static esp_err_t api_schema_get_(httpd_req_t* req)
                             100,
                             "pct",
                             "debounced");
-        add_mode("rainbow", "Радуга", "Радужное переливание", "effects", params);
+        add_mode("wave", "Волна", "Цветовая волна", "effects", params);
     }
     // dynamic_direction
     {

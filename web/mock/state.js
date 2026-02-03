@@ -154,9 +154,9 @@ const schema = {
             ],
         },
         {
-            name: "rainbow",
-            title: "Радуга",
-            description: "Радужное переливание",
+            name: "wave",
+            title: "Волна",
+            description: "Цветовая волна",
             ui_group: "effects",
             params: [
                 {
