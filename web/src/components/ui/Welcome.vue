@@ -37,6 +37,12 @@ const props = defineProps({
             >
                 Перейти в тех. экран
             </router-link>
+            <router-link
+                class="ml-2 mt-4 inline-flex items-center justify-center rounded-md border border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+                to="/wifi"
+            >
+                Wi‑Fi настройки
+            </router-link>
             <div class="mt-3 text-xs text-slate-500">
                 <span>status: {{ props.status }}</span>
                 <span v-if="props.error" class="ml-3 text-red-400">

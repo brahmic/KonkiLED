@@ -55,6 +55,53 @@ static system_settings_t s_system_runtime = {}; // current (applied) system sett
 static portMUX_TYPE s_sse_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool s_sse_active = false;
 
+static void system_settings_set_defaults_(system_settings_t* s)
+{
+    if (s == nullptr) return;
+    s->wifi_mode = WifiMode::Ap;
+    if (s->ap_ssid[0] == '\0') {
+        strncpy(s->ap_ssid, "KonkiLED", sizeof(s->ap_ssid));
+        s->ap_ssid[sizeof(s->ap_ssid) - 1] = '\0';
+    }
+    // Passwords can be empty (open AP/STA).
+    // sta_ssid empty means "no STA configured".
+}
+
+static bool system_settings_validate_(system_settings_t* s, bool* changed)
+{
+    if (s == nullptr) return false;
+    bool local_changed = false;
+
+    if ((int)s->wifi_mode < (int)WifiMode::Ap || (int)s->wifi_mode > (int)WifiMode::ApSta) {
+        s->wifi_mode = WifiMode::Ap;
+        local_changed = true;
+    }
+
+    // SSID length clamp
+    s->ap_ssid[kWifiSsidMaxLen] = '\0';
+    s->sta_ssid[kWifiSsidMaxLen] = '\0';
+    s->ap_password[kWifiPassMaxLen] = '\0';
+    s->sta_password[kWifiPassMaxLen] = '\0';
+
+    // If AP password is set but too short, clear it (open AP)
+    const size_t ap_pass_len = strnlen(s->ap_password, sizeof(s->ap_password));
+    if (ap_pass_len > 0 && ap_pass_len < 8) {
+        s->ap_password[0] = '\0';
+        local_changed = true;
+    }
+
+    // If STA password is set but too short, clear it (open STA)
+    const size_t sta_pass_len = strnlen(s->sta_password, sizeof(s->sta_password));
+    if (sta_pass_len > 0 && sta_pass_len < 8) {
+        s->sta_password[0] = '\0';
+        local_changed = true;
+    }
+
+    system_settings_set_defaults_(s);
+    if (changed) *changed = local_changed;
+    return true;
+}
+
 static uint32_t uptime_ms_()
 {
     return (uint32_t)(esp_timer_get_time() / 1000);
@@ -203,13 +250,34 @@ bool nvs_load_system_settings(system_settings_t* out)
         return false;
     }
 
-    size_t len = sizeof(out->wifi_ssid);
-    esp_err_t r = nvs_get_str(h, "sys_wifi_ssid", out->wifi_ssid, &len);
-    if (r != ESP_OK) {
-        out->wifi_ssid[0] = '\0';
+    // Wifi mode
+    uint32_t mode = 0;
+    esp_err_t r = nvs_get_u32(h, "sys_wifi_mode", &mode);
+    if (r == ESP_OK) {
+        out->wifi_mode = (WifiMode)mode;
+    } else {
+        out->wifi_mode = WifiMode::Ap;
     }
 
+    size_t len = 0;
+    len = sizeof(out->ap_ssid);
+    r = nvs_get_str(h, "sys_ap_ssid", out->ap_ssid, &len);
+    if (r != ESP_OK) out->ap_ssid[0] = '\0';
+
+    len = sizeof(out->ap_password);
+    r = nvs_get_str(h, "sys_ap_pass", out->ap_password, &len);
+    if (r != ESP_OK) out->ap_password[0] = '\0';
+
+    len = sizeof(out->sta_ssid);
+    r = nvs_get_str(h, "sys_sta_ssid", out->sta_ssid, &len);
+    if (r != ESP_OK) out->sta_ssid[0] = '\0';
+
+    len = sizeof(out->sta_password);
+    r = nvs_get_str(h, "sys_sta_pass", out->sta_password, &len);
+    if (r != ESP_OK) out->sta_password[0] = '\0';
+
     nvs_close(h);
+    (void)system_settings_validate_(out, nullptr);
     return true;
 }
 
@@ -221,7 +289,11 @@ bool nvs_save_system_settings(const system_settings_t& s)
         return false;
     }
 
-    esp_err_t r = nvs_set_str(h, "sys_wifi_ssid", s.wifi_ssid);
+    esp_err_t r = nvs_set_u32(h, "sys_wifi_mode", (uint32_t)s.wifi_mode);
+    if (r == ESP_OK) r = nvs_set_str(h, "sys_ap_ssid", s.ap_ssid);
+    if (r == ESP_OK) r = nvs_set_str(h, "sys_ap_pass", s.ap_password);
+    if (r == ESP_OK) r = nvs_set_str(h, "sys_sta_ssid", s.sta_ssid);
+    if (r == ESP_OK) r = nvs_set_str(h, "sys_sta_pass", s.sta_password);
     if (r == ESP_OK) {
         r = nvs_commit(h);
     }
@@ -293,8 +365,8 @@ static bool s_wifi_started = false;
 
 static const char* pick_ap_ssid_(const char* default_ssid, const system_settings_t& sys)
 {
-    if (sys.wifi_ssid[0] != '\0') {
-        return sys.wifi_ssid;
+    if (sys.ap_ssid[0] != '\0') {
+        return sys.ap_ssid;
     }
     if (default_ssid != nullptr && default_ssid[0] != '\0') {
         return default_ssid;
@@ -302,11 +374,9 @@ static const char* pick_ap_ssid_(const char* default_ssid, const system_settings
     return "KonkiLED";
 }
 
-static bool wifi_start_softap_(const char* ssid)
+static bool wifi_start_softap_(const system_settings_t& sys, const char* default_ssid)
 {
-    if (ssid == nullptr || ssid[0] == '\0') {
-        ssid = "KonkiLED";
-    }
+    const char* ssid = pick_ap_ssid_(default_ssid, sys);
 
     // netif/event loop (idempotent)
     esp_err_t err = esp_netif_init();
@@ -343,7 +413,13 @@ static bool wifi_start_softap_(const char* ssid)
     ap_cfg.ap.ssid_len = (uint8_t)strlen((char*)ap_cfg.ap.ssid);
     ap_cfg.ap.channel = 1;
     ap_cfg.ap.max_connection = 4;
-    ap_cfg.ap.authmode = WIFI_AUTH_OPEN; // MVP: no password
+    if (sys.ap_password[0] != '\0') {
+        strncpy((char*)ap_cfg.ap.password, sys.ap_password, sizeof(ap_cfg.ap.password));
+        ap_cfg.ap.password[sizeof(ap_cfg.ap.password) - 1] = '\0';
+        ap_cfg.ap.authmode = WIFI_AUTH_WPA2_PSK;
+    } else {
+        ap_cfg.ap.authmode = WIFI_AUTH_OPEN;
+    }
 
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
 
@@ -358,7 +434,7 @@ static bool wifi_start_softap_(const char* ssid)
     // Log IP
     esp_netif_ip_info_t ip = {};
     if (esp_netif_get_ip_info(s_ap_netif, &ip) == ESP_OK) {
-        ESP_LOGI(TAG, "SoftAP: SSID='%s' ip=" IPSTR, ssid, IP2STR(&ip.ip));
+    ESP_LOGI(TAG, "SoftAP: SSID='%s' ip=" IPSTR, ssid, IP2STR(&ip.ip));
     } else {
         ESP_LOGI(TAG, "SoftAP: SSID='%s'", ssid);
     }
@@ -366,24 +442,85 @@ static bool wifi_start_softap_(const char* ssid)
     return true;
 }
 
+static bool wifi_start_sta_(const system_settings_t& sys)
+{
+    if (sys.sta_ssid[0] == '\0') {
+        ESP_LOGW(TAG, "STA: ssid empty, skip");
+        return false;
+    }
+
+    esp_err_t err = esp_netif_init();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "esp_netif_init failed: %s", esp_err_to_name(err));
+        return false;
+    }
+    err = esp_event_loop_create_default();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "event_loop_create_default failed: %s", esp_err_to_name(err));
+        return false;
+    }
+    esp_netif_create_default_wifi_sta();
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    err = esp_wifi_init(&cfg);
+    if (err != ESP_OK && err != ESP_ERR_WIFI_INIT_STATE) {
+        ESP_LOGE(TAG, "esp_wifi_init failed: %s", esp_err_to_name(err));
+        return false;
+    }
+
+    wifi_config_t sta_cfg = {};
+    strncpy((char*)sta_cfg.sta.ssid, sys.sta_ssid, sizeof(sta_cfg.sta.ssid));
+    sta_cfg.sta.ssid[sizeof(sta_cfg.sta.ssid) - 1] = '\0';
+    strncpy((char*)sta_cfg.sta.password, sys.sta_password, sizeof(sta_cfg.sta.password));
+    sta_cfg.sta.password[sizeof(sta_cfg.sta.password) - 1] = '\0';
+    sta_cfg.sta.threshold.authmode = WIFI_AUTH_OPEN;
+
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta_cfg));
+    err = esp_wifi_start();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_wifi_start failed: %s", esp_err_to_name(err));
+        return false;
+    }
+
+    err = esp_wifi_connect();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "esp_wifi_connect failed: %s", esp_err_to_name(err));
+    }
+    return true;
+}
+
 void apply_system_settings(const system_settings_t& s)
 {
-    // For MVP only wifi_ssid affects runtime: restart SoftAP if needed.
+    // Apply Wi-Fi settings: restart with new mode/credentials if needed.
     if (!s_wifi_started) {
         s_system_runtime = s;
         return;
     }
 
-    if (strncmp(s_system_runtime.wifi_ssid, s.wifi_ssid, sizeof(s.wifi_ssid)) == 0) {
+    const bool same_mode = (s_system_runtime.wifi_mode == s.wifi_mode);
+    const bool same_ap = (strncmp(s_system_runtime.ap_ssid, s.ap_ssid, sizeof(s.ap_ssid)) == 0) &&
+                         (strncmp(s_system_runtime.ap_password, s.ap_password, sizeof(s.ap_password)) == 0);
+    const bool same_sta = (strncmp(s_system_runtime.sta_ssid, s.sta_ssid, sizeof(s.sta_ssid)) == 0) &&
+                          (strncmp(s_system_runtime.sta_password, s.sta_password, sizeof(s.sta_password)) == 0);
+    if (same_mode && same_ap && same_sta) {
         s_system_runtime = s;
         return;
     }
 
-    ESP_LOGW(TAG, "Applying system settings: restarting SoftAP (SSID change)");
-
+    ESP_LOGW(TAG, "Applying system settings: restarting Wi-Fi");
     (void)esp_wifi_stop();
     s_system_runtime = s;
-    (void)wifi_start_softap_(pick_ap_ssid_(s_cfg.ap_ssid_default, s_system_runtime));
+
+    const WifiMode mode = s_system_runtime.wifi_mode;
+    if (mode == WifiMode::Ap) {
+        (void)wifi_start_softap_(s_system_runtime, s_cfg.ap_ssid_default);
+    } else if (mode == WifiMode::Sta) {
+        (void)wifi_start_sta_(s_system_runtime);
+    } else { // ApSta
+        (void)wifi_start_softap_(s_system_runtime, s_cfg.ap_ssid_default);
+        (void)wifi_start_sta_(s_system_runtime);
+    }
 }
 
 // ---- LittleFS ----
@@ -530,7 +667,13 @@ static esp_err_t api_state_get_(httpd_req_t* req)
     cJSON_AddStringToObject(user, "forward_axis", axis);
     cJSON_AddNumberToObject(user, "forward_sign", (double)snap.user.forward_sign);
 
-    cJSON_AddStringToObject(system, "wifi_ssid", snap.system.wifi_ssid);
+    const char* mode_str = (snap.system.wifi_mode == WifiMode::Sta) ? "sta" :
+                           (snap.system.wifi_mode == WifiMode::ApSta) ? "ap+sta" : "ap";
+    cJSON_AddStringToObject(system, "wifi_mode", mode_str);
+    cJSON_AddStringToObject(system, "ap_ssid", snap.system.ap_ssid);
+    cJSON_AddStringToObject(system, "ap_password", snap.system.ap_password);
+    cJSON_AddStringToObject(system, "sta_ssid", snap.system.sta_ssid);
+    cJSON_AddStringToObject(system, "sta_password", snap.system.sta_password);
 
     cJSON_AddItemToObject(global, "user", user);
     cJSON_AddItemToObject(global, "system", system);
@@ -815,13 +958,54 @@ static esp_err_t api_schema_get_(httpd_req_t* req)
         json_add_param_enum_(user_params, "forward_sign", "Направление оси", nullptr, nullptr, 1, false, options, "debounced");
     }
 
-    // system: wifi_ssid
+    // system: wifi
     {
         cJSON* p = cJSON_CreateObject();
-        cJSON_AddStringToObject(p, "name", "wifi_ssid");
-        cJSON_AddStringToObject(p, "title", "Wi-Fi SSID (SoftAP)");
+        cJSON_AddStringToObject(p, "name", "wifi_mode");
+        cJSON_AddStringToObject(p, "title", "Режим Wi‑Fi");
+        cJSON_AddStringToObject(p, "type", "enum");
+        cJSON_AddStringToObject(p, "default", "ap");
+        cJSON_AddStringToObject(p, "persist", "manual");
+        cJSON* options = cJSON_CreateArray();
+        cJSON* o1 = cJSON_CreateObject(); cJSON_AddStringToObject(o1, "value", "ap"); cJSON_AddStringToObject(o1, "title", "Точка доступа (AP)"); cJSON_AddItemToArray(options, o1);
+        cJSON* o2 = cJSON_CreateObject(); cJSON_AddStringToObject(o2, "value", "sta"); cJSON_AddStringToObject(o2, "title", "Клиент (STA)"); cJSON_AddItemToArray(options, o2);
+        cJSON* o3 = cJSON_CreateObject(); cJSON_AddStringToObject(o3, "value", "ap+sta"); cJSON_AddStringToObject(o3, "title", "AP + STA"); cJSON_AddItemToArray(options, o3);
+        cJSON_AddItemToObject(p, "options", options);
+        cJSON_AddItemToArray(system_params, p);
+    }
+    {
+        cJSON* p = cJSON_CreateObject();
+        cJSON_AddStringToObject(p, "name", "ap_ssid");
+        cJSON_AddStringToObject(p, "title", "AP SSID");
         cJSON_AddStringToObject(p, "type", "string");
         cJSON_AddStringToObject(p, "default", "KonkiLED");
+        cJSON_AddStringToObject(p, "persist", "manual");
+        cJSON_AddItemToArray(system_params, p);
+    }
+    {
+        cJSON* p = cJSON_CreateObject();
+        cJSON_AddStringToObject(p, "name", "ap_password");
+        cJSON_AddStringToObject(p, "title", "AP пароль");
+        cJSON_AddStringToObject(p, "type", "string");
+        cJSON_AddStringToObject(p, "default", "");
+        cJSON_AddStringToObject(p, "persist", "manual");
+        cJSON_AddItemToArray(system_params, p);
+    }
+    {
+        cJSON* p = cJSON_CreateObject();
+        cJSON_AddStringToObject(p, "name", "sta_ssid");
+        cJSON_AddStringToObject(p, "title", "STA SSID");
+        cJSON_AddStringToObject(p, "type", "string");
+        cJSON_AddStringToObject(p, "default", "");
+        cJSON_AddStringToObject(p, "persist", "manual");
+        cJSON_AddItemToArray(system_params, p);
+    }
+    {
+        cJSON* p = cJSON_CreateObject();
+        cJSON_AddStringToObject(p, "name", "sta_password");
+        cJSON_AddStringToObject(p, "title", "STA пароль");
+        cJSON_AddStringToObject(p, "type", "string");
+        cJSON_AddStringToObject(p, "default", "");
         cJSON_AddStringToObject(p, "persist", "manual");
         cJSON_AddItemToArray(system_params, p);
     }
@@ -1251,12 +1435,46 @@ static esp_err_t api_settings_post_(httpd_req_t* req)
             }
         } else if (strcmp(scope->valuestring, "system") == 0) {
             r->persist = PersistPolicy::Manual;
-            // System settings: wifi_ssid
-            const cJSON* v = cJSON_GetObjectItemCaseSensitive(values, "wifi_ssid");
+
+            const cJSON* v = nullptr;
+
+            v = cJSON_GetObjectItemCaseSensitive(values, "wifi_mode");
             if (cJSON_IsString(v) && v->valuestring != nullptr) {
-                r->has_wifi_ssid = true;
-                strncpy(r->wifi_ssid, v->valuestring, sizeof(r->wifi_ssid));
-                r->wifi_ssid[sizeof(r->wifi_ssid) - 1] = '\0';
+                if (strcmp(v->valuestring, "ap") == 0) {
+                    r->system_patch.wifi_mode = WifiMode::Ap;
+                    r->system_patch_mask |= kSysPatchWifiMode;
+                } else if (strcmp(v->valuestring, "sta") == 0) {
+                    r->system_patch.wifi_mode = WifiMode::Sta;
+                    r->system_patch_mask |= kSysPatchWifiMode;
+                } else if (strcmp(v->valuestring, "ap+sta") == 0) {
+                    r->system_patch.wifi_mode = WifiMode::ApSta;
+                    r->system_patch_mask |= kSysPatchWifiMode;
+                }
+            }
+
+            v = cJSON_GetObjectItemCaseSensitive(values, "ap_ssid");
+            if (cJSON_IsString(v) && v->valuestring != nullptr) {
+                strncpy(r->system_patch.ap_ssid, v->valuestring, sizeof(r->system_patch.ap_ssid));
+                r->system_patch.ap_ssid[sizeof(r->system_patch.ap_ssid) - 1] = '\0';
+                r->system_patch_mask |= kSysPatchApSsid;
+            }
+            v = cJSON_GetObjectItemCaseSensitive(values, "ap_password");
+            if (cJSON_IsString(v) && v->valuestring != nullptr) {
+                strncpy(r->system_patch.ap_password, v->valuestring, sizeof(r->system_patch.ap_password));
+                r->system_patch.ap_password[sizeof(r->system_patch.ap_password) - 1] = '\0';
+                r->system_patch_mask |= kSysPatchApPassword;
+            }
+            v = cJSON_GetObjectItemCaseSensitive(values, "sta_ssid");
+            if (cJSON_IsString(v) && v->valuestring != nullptr) {
+                strncpy(r->system_patch.sta_ssid, v->valuestring, sizeof(r->system_patch.sta_ssid));
+                r->system_patch.sta_ssid[sizeof(r->system_patch.sta_ssid) - 1] = '\0';
+                r->system_patch_mask |= kSysPatchStaSsid;
+            }
+            v = cJSON_GetObjectItemCaseSensitive(values, "sta_password");
+            if (cJSON_IsString(v) && v->valuestring != nullptr) {
+                strncpy(r->system_patch.sta_password, v->valuestring, sizeof(r->system_patch.sta_password));
+                r->system_patch.sta_password[sizeof(r->system_patch.sta_password) - 1] = '\0';
+                r->system_patch_mask |= kSysPatchStaPassword;
             }
         } else {
             delete r;
@@ -1418,7 +1636,7 @@ static esp_err_t api_settings_post_(httpd_req_t* req)
 
     cJSON_Delete(root);
 
-    if (r->cmd_count == 0 && !r->has_wifi_ssid) {
+    if (r->cmd_count == 0 && r->system_patch_mask == 0) {
         delete r;
         return http_send_error_(req, "INVALID_PARAM", "no values to apply", snap.settings_revision);
     }
@@ -1801,10 +2019,26 @@ bool start(const config_t& cfg)
 
     // Apply initial system settings (from app) to runtime and start Wi-Fi.
     s_system_runtime = cfg.system_initial;
-    const char* ssid = pick_ap_ssid_(s_cfg.ap_ssid_default, s_system_runtime);
-    if (!wifi_start_softap_(ssid)) {
-        ESP_LOGE(TAG, "wifi start failed");
-        return false;
+    (void)system_settings_validate_(&s_system_runtime, nullptr);
+
+    const WifiMode mode = s_system_runtime.wifi_mode;
+    bool ok = true;
+    if (mode == WifiMode::Ap) {
+        ok = wifi_start_softap_(s_system_runtime, s_cfg.ap_ssid_default);
+    } else if (mode == WifiMode::Sta) {
+        ok = wifi_start_sta_(s_system_runtime);
+    } else { // ApSta
+        ok = wifi_start_softap_(s_system_runtime, s_cfg.ap_ssid_default);
+        ok = wifi_start_sta_(s_system_runtime) && ok;
+    }
+    if (!ok) {
+        // Fail-safe: always provide AP access for recovery.
+        ESP_LOGW(TAG, "wifi start failed, fallback to AP");
+        ok = wifi_start_softap_(s_system_runtime, s_cfg.ap_ssid_default);
+        if (!ok) {
+            ESP_LOGE(TAG, "wifi start failed (AP fallback)");
+            return false;
+        }
     }
 
     if (!littlefs_mount_(s_cfg.fs_partition_label, s_cfg.fs_base_path)) {
@@ -1812,9 +2046,13 @@ bool start(const config_t& cfg)
     }
 
     httpd_config_t http_cfg = HTTPD_DEFAULT_CONFIG();
-    http_cfg.max_uri_handlers = 16;
+    http_cfg.max_uri_handlers = 20;
     http_cfg.lru_purge_enable = true;
     http_cfg.uri_match_fn = httpd_uri_match_wildcard;
+    http_cfg.keep_alive_enable = true;
+    http_cfg.keep_alive_idle = 15;
+    http_cfg.keep_alive_interval = 10;
+    http_cfg.keep_alive_count = 3;
 
     ESP_LOGI(TAG, "Starting HTTP server on port %d", http_cfg.server_port);
     if (httpd_start(&s_server, &http_cfg) != ESP_OK) {

@@ -174,10 +174,6 @@ extern "C" void app_main(void)
     (void)konki::web::nvs_init_once();
     konki::web::system_settings_t system_applied = {};
     (void)konki::web::nvs_load_system_settings(&system_applied);
-    if (system_applied.wifi_ssid[0] == '\0') {
-        strncpy(system_applied.wifi_ssid, "KonkiLED", sizeof(system_applied.wifi_ssid));
-        system_applied.wifi_ssid[sizeof(system_applied.wifi_ssid) - 1] = '\0';
-    }
     konki::web::system_settings_t system_staged = system_applied;
 
     konki::user_settings_t saved_user = {};
@@ -349,9 +345,26 @@ extern "C" void app_main(void)
                 }
 
                 // Stage system settings (manual persist).
-                if (r->has_wifi_ssid) {
-                    strncpy(system_staged.wifi_ssid, r->wifi_ssid, sizeof(system_staged.wifi_ssid));
-                    system_staged.wifi_ssid[sizeof(system_staged.wifi_ssid) - 1] = '\0';
+                if (r->system_patch_mask != 0) {
+                    if (r->system_patch_mask & konki::web::kSysPatchWifiMode) {
+                        system_staged.wifi_mode = r->system_patch.wifi_mode;
+                    }
+                    if (r->system_patch_mask & konki::web::kSysPatchApSsid) {
+                        strncpy(system_staged.ap_ssid, r->system_patch.ap_ssid, sizeof(system_staged.ap_ssid));
+                        system_staged.ap_ssid[sizeof(system_staged.ap_ssid) - 1] = '\0';
+                    }
+                    if (r->system_patch_mask & konki::web::kSysPatchApPassword) {
+                        strncpy(system_staged.ap_password, r->system_patch.ap_password, sizeof(system_staged.ap_password));
+                        system_staged.ap_password[sizeof(system_staged.ap_password) - 1] = '\0';
+                    }
+                    if (r->system_patch_mask & konki::web::kSysPatchStaSsid) {
+                        strncpy(system_staged.sta_ssid, r->system_patch.sta_ssid, sizeof(system_staged.sta_ssid));
+                        system_staged.sta_ssid[sizeof(system_staged.sta_ssid) - 1] = '\0';
+                    }
+                    if (r->system_patch_mask & konki::web::kSysPatchStaPassword) {
+                        strncpy(system_staged.sta_password, r->system_patch.sta_password, sizeof(system_staged.sta_password));
+                        system_staged.sta_password[sizeof(system_staged.sta_password) - 1] = '\0';
+                    }
                     system_dirty = true;
                 }
 

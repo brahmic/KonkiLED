@@ -137,8 +137,41 @@ SPA при старте делает `GET /api/schema` и по нему стро
       ],
       "system": [
         {
-          "name": "wifi_ssid",
-          "title": "Wi-Fi SSID",
+          "name": "wifi_mode",
+          "title": "Режим Wi‑Fi",
+          "type": "enum",
+          "default": "ap",
+          "options": [
+            { "value": "ap", "title": "Точка доступа (AP)" },
+            { "value": "sta", "title": "Клиент (STA)" },
+            { "value": "ap+sta", "title": "AP + STA" }
+          ],
+          "persist": "manual"
+        },
+        {
+          "name": "ap_ssid",
+          "title": "AP SSID",
+          "type": "string",
+          "default": "KonkiLED",
+          "persist": "manual"
+        },
+        {
+          "name": "ap_password",
+          "title": "AP пароль",
+          "type": "string",
+          "default": "",
+          "persist": "manual"
+        },
+        {
+          "name": "sta_ssid",
+          "title": "STA SSID",
+          "type": "string",
+          "default": "",
+          "persist": "manual"
+        },
+        {
+          "name": "sta_password",
+          "title": "STA пароль",
           "type": "string",
           "default": "",
           "persist": "manual"
@@ -352,7 +385,11 @@ SPA при старте делает `GET /api/schema` и по нему стро
           "forward_sign": 1
         },
         "system": {
-          "wifi_ssid": "Home"
+          "wifi_mode": "sta",
+          "ap_ssid": "KonkiLED",
+          "ap_password": "",
+          "sta_ssid": "Home",
+          "sta_password": "secret"
         }
       },
       "rainbow": {

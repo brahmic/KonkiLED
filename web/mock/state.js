@@ -40,8 +40,41 @@ const schema = {
         ],
         system: [
             {
-                name: "wifi_ssid",
-                title: "Wi-Fi SSID",
+                name: "wifi_mode",
+                title: "Режим Wi‑Fi",
+                type: "enum",
+                default: "ap",
+                options: [
+                    { value: "ap", title: "Точка доступа (AP)" },
+                    { value: "sta", title: "Клиент (STA)" },
+                    { value: "ap+sta", title: "AP + STA" },
+                ],
+                persist: "manual",
+            },
+            {
+                name: "ap_ssid",
+                title: "AP SSID",
+                type: "string",
+                default: "KonkiLED",
+                persist: "manual",
+            },
+            {
+                name: "ap_password",
+                title: "AP пароль",
+                type: "string",
+                default: "",
+                persist: "manual",
+            },
+            {
+                name: "sta_ssid",
+                title: "STA SSID",
+                type: "string",
+                default: "",
+                persist: "manual",
+            },
+            {
+                name: "sta_password",
+                title: "STA пароль",
                 type: "string",
                 default: "",
                 persist: "manual",
@@ -251,7 +284,11 @@ const state = {
                 led_count: 60,
             },
             system: {
-                wifi_ssid: "MockNet",
+                wifi_mode: "ap",
+                ap_ssid: "KonkiLED",
+                ap_password: "",
+                sta_ssid: "",
+                sta_password: "",
             },
         },
         rainbow: {

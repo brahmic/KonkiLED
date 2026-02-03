@@ -23,6 +23,15 @@ static constexpr uint32_t kSettingsVersion = 2;
 // Max number of settings commands produced by a single HTTP request.
 static constexpr uint32_t kMaxCommandsPerRequest = 24;
 
+static constexpr uint32_t kWifiSsidMaxLen = 32;
+static constexpr uint32_t kWifiPassMaxLen = 64;
+
+enum class WifiMode : uint8_t {
+    Ap = 0,
+    Sta = 1,
+    ApSta = 2,
+};
+
 enum class PersistPolicy : uint8_t {
     None = 0,
     Debounced = 1,
@@ -37,8 +46,11 @@ enum class RequestType : uint8_t {
 
 // System settings (scope=system, persist=manual)
 typedef struct {
-    // Wi-Fi SSID for SoftAP (MVP). Empty => use default.
-    char wifi_ssid[33];
+    WifiMode wifi_mode; // AP / STA / AP+STA
+    char ap_ssid[kWifiSsidMaxLen + 1];
+    char ap_password[kWifiPassMaxLen + 1];
+    char sta_ssid[kWifiSsidMaxLen + 1];
+    char sta_password[kWifiPassMaxLen + 1];
 } system_settings_t;
 
 // Minimal persist status for UI.
@@ -81,13 +93,21 @@ typedef struct {
     settings_command_t cmds[kMaxCommandsPerRequest];
 
     // System settings staged changes
-    bool has_wifi_ssid;
-    char wifi_ssid[33];
+    uint32_t system_patch_mask;
+    system_settings_t system_patch;
 
     // Actions
     bool action_reboot;
     bool action_settings_commit_system;
 } request_t;
+
+enum SystemPatchMask : uint32_t {
+    kSysPatchWifiMode = 1u << 0,
+    kSysPatchApSsid = 1u << 1,
+    kSysPatchApPassword = 1u << 2,
+    kSysPatchStaSsid = 1u << 3,
+    kSysPatchStaPassword = 1u << 4,
+};
 
 typedef struct {
     // Where konki_web will push parsed POST requests for `app` to apply.

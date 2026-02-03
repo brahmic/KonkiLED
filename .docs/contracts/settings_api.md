@@ -62,3 +62,13 @@ Web‑UI нормально ложится в архитектуру:
 Формат сохранённых данных должен иметь версию (`settings_version`), чтобы после обновлений прошивки
 можно было безопасно мигрировать или сбрасывать на дефолты.
 
+## System Wi‑Fi (MVP)
+Системные параметры (persist=manual):
+- `wifi_mode`: `ap` | `sta` | `ap+sta`
+- `ap_ssid`, `ap_password`
+- `sta_ssid`, `sta_password`
+
+Применение:
+- значения применяются после `POST /api/action { name: "settings_commit", scope: "system" }`.
+- при неудачном подключении к STA включается fallback AP.
+

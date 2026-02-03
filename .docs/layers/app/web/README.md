@@ -92,3 +92,14 @@ SSE использует `id: <seq>` и кладёт тот же JSON в стр�
 
 UI получает статус через `persist_state` в `/api/state` (dirty/saving).
 
+### Wi‑Fi (system)
+Поля (persist=manual):
+- `wifi_mode`: `ap` | `sta` | `ap+sta`
+- `ap_ssid`, `ap_password`
+- `sta_ssid`, `sta_password`
+
+Поведение:
+- При `sta` или `ap+sta` пытаемся подключиться к STA.
+- Если STA не подключился — включаем AP (fallback).
+- Применение: `settings_commit` → перезапуск Wi‑Fi.
+
