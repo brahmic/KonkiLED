@@ -72,11 +72,11 @@ function fieldLabel(field) {
                         Применить
                     </button>
                 </div>
-                <div class="flex items-center gap-2">
+            </div>
+            <div class="flex items-center gap-2">
                     <Badge v-if="backendDirty" variant="warning">ожидает применения</Badge>
                     <Badge v-else-if="isDirty" variant="warning">есть изменения</Badge>
                 </div>
-            </div>
         </CardHeader>
         <CardContent class="space-y-6">
             <div v-if="error" class="text-xs text-red-400">

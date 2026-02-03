@@ -1901,17 +1901,20 @@ static void sse_task_(void* arg)
             break;
         }
 
-        char msg[2048];
-        const int n = snprintf(msg, sizeof(msg), "id: %" PRIu32 "\n"
-                                               "data: %s\n\n",
-                               ctx->seq,
-                               json);
+        // FIX: задача "sse" падала с Stack protection fault внутри `_vfprintf_r` (snprintf),
+        // что приводило к панике/ребуту и выглядело как "отвал Wi‑Fi" при открытии экрана.
+        // Не формируем большую строку SSE в один буфер на стеке — отправляем chunk'ами.
+        char id_line[32];
+        const int id_n = snprintf(id_line, sizeof(id_line), "id: %" PRIu32 "\n", ctx->seq);
+        const size_t json_len = strlen(json);
+        const esp_err_t err =
+            (id_n <= 0 || id_n >= (int)sizeof(id_line)) ? ESP_FAIL
+            : (httpd_resp_send_chunk(ctx->req, id_line, id_n) != ESP_OK) ? ESP_FAIL
+            : (httpd_resp_send_chunk(ctx->req, "data: ", 6) != ESP_OK) ? ESP_FAIL
+            : (httpd_resp_send_chunk(ctx->req, json, (ssize_t)json_len) != ESP_OK) ? ESP_FAIL
+            : (httpd_resp_send_chunk(ctx->req, "\n\n", 2) != ESP_OK) ? ESP_FAIL
+            : ESP_OK;
         free(json);
-        if (n <= 0 || n >= (int)sizeof(msg)) {
-            break;
-        }
-
-        const esp_err_t err = httpd_resp_send_chunk(ctx->req, msg, n);
         if (err != ESP_OK) {
             break;
         }
@@ -1967,7 +1970,8 @@ static esp_err_t api_telemetry_sse_get_(httpd_req_t* req)
     ctx->seq = 0;
 
     // Run SSE loop on a separate task (so server can continue serving POST requests).
-    if (xTaskCreate(sse_task_, "sse", 4096, ctx, 5, nullptr) != pdPASS) {
+    // FIX: увеличиваем стек, т.к. ранее были ребуты (stack protection fault) в задаче "sse".
+    if (xTaskCreate(sse_task_, "sse", 8192, ctx, 5, nullptr) != pdPASS) {
         free(ctx);
         (void)httpd_req_async_handler_complete(async_req);
         portENTER_CRITICAL(&s_sse_lock);
