@@ -17,6 +17,7 @@ const props = defineProps({
         default: null,
     },
 });
+import WifiStaStatus from "../telemetry/WifiStaStatus.vue";
 </script>
 
 <template>
@@ -49,6 +50,7 @@ const props = defineProps({
                     error: {{ props.error.code }}
                 </span>
             </div>
+            <WifiStaStatus class="mt-3" />
         </CardContent>
     </Card>
 </template>
