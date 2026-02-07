@@ -275,7 +275,7 @@ const schema = {
 };
 
 const state = {
-    active_mode: "rainbow",
+    active_mode: "wave",
     settings_version: 2,
     settings: {
         global: {
@@ -291,7 +291,7 @@ const state = {
                 sta_password: "",
             },
         },
-        rainbow: {
+        wave: {
             speed_pct: 30,
             brightness_pct: 100,
         },

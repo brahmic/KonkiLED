@@ -248,9 +248,9 @@ SPA при старте делает `GET /api/schema` и по нему стро
         ]
       },
       {
-        "name": "rainbow",
-        "title": "Радуга",
-        "description": "Радужное переливание",
+        "name": "wave",
+        "title": "Волна",
+        "description": "Цветовая волна",
         "ui_group": "effects",
         "params": [
           {
@@ -374,7 +374,7 @@ SPA при старте делает `GET /api/schema` и по нему стро
   "error": null,
   "meta": { "uptime_ms": 2234567, "unix_ts": null, "unix_ts_valid": false, "settings_revision": 12 },
   "data": {
-    "active_mode": "rainbow",
+    "active_mode": "wave",
     "settings_version": 1,
     "settings": {
       "global": {
@@ -392,7 +392,7 @@ SPA при старте делает `GET /api/schema` и по нему стро
           "sta_password": "secret"
         }
       },
-      "rainbow": {
+      "wave": {
         "speed_pct": 30,
         "brightness_pct": 100
       }
@@ -427,7 +427,7 @@ SPA при старте делает `GET /api/schema` и по нему стро
 
 ```json
 {
-  "mode": "rainbow"
+  "mode": "wave"
 }
 ```
 
@@ -456,7 +456,7 @@ SPA при старте делает `GET /api/schema` и по нему стро
 
 ```json
 {
-  "target": { "type": "mode", "mode": "rainbow" },
+  "target": { "type": "mode", "mode": "wave" },
   "values": {
     "speed_pct": 40,
     "brightness_pct": 80
@@ -487,7 +487,7 @@ SPA при старте делает `GET /api/schema` и по нему стро
 
 ```json
 {
-  "target": { "type": "mode", "mode": "rainbow" },
+  "target": { "type": "mode", "mode": "wave" },
   "values": {
     "speed_pct": 40,
     "brightness_pct": 80

@@ -58,7 +58,6 @@ static bool s_sse_active = false;
 static void system_settings_set_defaults_(system_settings_t* s)
 {
     if (s == nullptr) return;
-    s->wifi_mode = WifiMode::Ap;
     if (s->ap_ssid[0] == '\0') {
         strncpy(s->ap_ssid, "KonkiLED", sizeof(s->ap_ssid));
         s->ap_ssid[sizeof(s->ap_ssid) - 1] = '\0';
@@ -155,12 +154,12 @@ static const char* mode_to_name(ModeId m)
     switch (m) {
         case ModeId::Static: return "static";
         case ModeId::ColorCycle: return "color_cycle";
-        case ModeId::Rainbow: return "rainbow";
+        case ModeId::Rainbow: return "wave";
         case ModeId::DynamicDirection: return "dynamic_direction";
         case ModeId::DynamicSpeed: return "dynamic_speed";
         case ModeId::DynamicBrightnessUp: return "dynamic_brightness_up";
         case ModeId::DynamicBrightnessDown: return "dynamic_brightness_down";
-        default: return "rainbow";
+        default: return "wave";
     }
 }
 
@@ -169,7 +168,8 @@ static bool name_to_mode(const char* s, ModeId* out)
     if (s == nullptr || out == nullptr) return false;
     if (strcmp(s, "static") == 0) { *out = ModeId::Static; return true; }
     if (strcmp(s, "color_cycle") == 0) { *out = ModeId::ColorCycle; return true; }
-    if (strcmp(s, "rainbow") == 0) { *out = ModeId::Rainbow; return true; }
+    if (strcmp(s, "wave") == 0) { *out = ModeId::Rainbow; return true; }
+    if (strcmp(s, "rainbow") == 0) { *out = ModeId::Rainbow; return true; } // backward compatible alias
     if (strcmp(s, "dynamic_direction") == 0) { *out = ModeId::DynamicDirection; return true; }
     if (strcmp(s, "dynamic_speed") == 0) { *out = ModeId::DynamicSpeed; return true; }
     if (strcmp(s, "dynamic_brightness_up") == 0) { *out = ModeId::DynamicBrightnessUp; return true; }
@@ -361,7 +361,163 @@ bool nvs_save_user_settings(const user_settings_t& s)
 // ---- Wi-Fi (SoftAP) ----
 
 static esp_netif_t* s_ap_netif = nullptr;
+static esp_netif_t* s_sta_netif = nullptr;
 static bool s_wifi_started = false;
+
+static bool s_wifi_handlers_registered = false;
+static esp_timer_handle_t s_sta_reconnect_timer = nullptr;
+static bool s_sta_reconnect_scheduled = false;
+static uint32_t s_sta_reconnect_backoff_ms = 1000;
+static portMUX_TYPE s_wifi_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static void sta_reconnect_timer_cb_(void* arg)
+{
+    (void)arg;
+    portENTER_CRITICAL(&s_wifi_lock);
+    s_sta_reconnect_scheduled = false;
+    portEXIT_CRITICAL(&s_wifi_lock);
+
+    const esp_err_t err = esp_wifi_connect();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "esp_wifi_connect failed: %s", esp_err_to_name(err));
+    }
+}
+
+static void schedule_sta_reconnect_()
+{
+    if (s_sta_reconnect_timer == nullptr) {
+        return;
+    }
+    uint32_t delay_ms = 0;
+    portENTER_CRITICAL(&s_wifi_lock);
+    if (s_sta_reconnect_scheduled) {
+        portEXIT_CRITICAL(&s_wifi_lock);
+        return;
+    }
+    delay_ms = s_sta_reconnect_backoff_ms;
+    if (delay_ms < 1000) delay_ms = 1000;
+    if (delay_ms > 30000) delay_ms = 30000;
+    s_sta_reconnect_scheduled = true;
+    if (s_sta_reconnect_backoff_ms < 30000) {
+        s_sta_reconnect_backoff_ms *= 2;
+        if (s_sta_reconnect_backoff_ms > 30000) s_sta_reconnect_backoff_ms = 30000;
+    }
+    portEXIT_CRITICAL(&s_wifi_lock);
+
+    const esp_err_t err = esp_timer_start_once(s_sta_reconnect_timer, (uint64_t)delay_ms * 1000ULL);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "sta reconnect timer start failed: %s", esp_err_to_name(err));
+        portENTER_CRITICAL(&s_wifi_lock);
+        s_sta_reconnect_scheduled = false;
+        portEXIT_CRITICAL(&s_wifi_lock);
+        return;
+    }
+}
+
+static void wifi_event_handler_(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data)
+{
+    (void)arg;
+    (void)event_data;
+
+    if (event_base == WIFI_EVENT) {
+        if (event_id == WIFI_EVENT_STA_DISCONNECTED) {
+            const wifi_event_sta_disconnected_t* ev = (const wifi_event_sta_disconnected_t*)event_data;
+            ESP_LOGW(TAG, "STA disconnected (reason=%d)", ev ? (int)ev->reason : -1);
+            const WifiMode mode = s_system_runtime.wifi_mode;
+            if ((mode == WifiMode::Sta || mode == WifiMode::ApSta) && s_system_runtime.sta_ssid[0] != '\0') {
+                schedule_sta_reconnect_();
+            }
+        }
+        return;
+    }
+
+    if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
+        const ip_event_got_ip_t* ev = (const ip_event_got_ip_t*)event_data;
+        portENTER_CRITICAL(&s_wifi_lock);
+        s_sta_reconnect_backoff_ms = 1000;
+        const bool had_timer = s_sta_reconnect_scheduled;
+        s_sta_reconnect_scheduled = false;
+        portEXIT_CRITICAL(&s_wifi_lock);
+        if (s_sta_reconnect_timer != nullptr && had_timer) {
+            (void)esp_timer_stop(s_sta_reconnect_timer);
+        }
+        if (ev != nullptr) {
+            ESP_LOGI(TAG, "STA: got ip=" IPSTR, IP2STR(&ev->ip_info.ip));
+        } else {
+            ESP_LOGI(TAG, "STA: got ip");
+        }
+        return;
+    }
+}
+
+static bool wifi_register_handlers_()
+{
+    if (s_wifi_handlers_registered) {
+        return true;
+    }
+
+    // Register Wi-Fi and IP events (used for STA reconnect + logging).
+    const esp_err_t e1 = esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &wifi_event_handler_, nullptr);
+    const esp_err_t e2 = esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler_, nullptr);
+    if (e1 != ESP_OK || e2 != ESP_OK) {
+        ESP_LOGE(TAG, "wifi handlers register failed: wifi=%s ip=%s", esp_err_to_name(e1), esp_err_to_name(e2));
+        return false;
+    }
+
+    // Reconnect timer (one-shot).
+    esp_timer_create_args_t targs = {};
+    targs.callback = &sta_reconnect_timer_cb_;
+    targs.arg = nullptr;
+    targs.dispatch_method = ESP_TIMER_TASK;
+    targs.name = "sta_reconnect";
+    const esp_err_t et = esp_timer_create(&targs, &s_sta_reconnect_timer);
+    if (et != ESP_OK) {
+        ESP_LOGE(TAG, "sta reconnect timer create failed: %s", esp_err_to_name(et));
+        return false;
+    }
+
+    s_wifi_handlers_registered = true;
+    return true;
+}
+
+static bool wifi_common_init_(bool need_ap, bool need_sta)
+{
+    // netif/event loop (idempotent)
+    esp_err_t err = esp_netif_init();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "esp_netif_init failed: %s", esp_err_to_name(err));
+        return false;
+    }
+    err = esp_event_loop_create_default();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "event_loop_create_default failed: %s", esp_err_to_name(err));
+        return false;
+    }
+
+    if (need_ap && s_ap_netif == nullptr) {
+        s_ap_netif = esp_netif_create_default_wifi_ap();
+        if (s_ap_netif == nullptr) {
+            ESP_LOGE(TAG, "esp_netif_create_default_wifi_ap failed");
+            return false;
+        }
+    }
+    if (need_sta && s_sta_netif == nullptr) {
+        s_sta_netif = esp_netif_create_default_wifi_sta();
+        if (s_sta_netif == nullptr) {
+            ESP_LOGE(TAG, "esp_netif_create_default_wifi_sta failed");
+            return false;
+        }
+    }
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    err = esp_wifi_init(&cfg);
+    if (err != ESP_OK && err != ESP_ERR_WIFI_INIT_STATE) {
+        ESP_LOGE(TAG, "esp_wifi_init failed: %s", esp_err_to_name(err));
+        return false;
+    }
+
+    return wifi_register_handlers_();
+}
 
 static const char* pick_ap_ssid_(const char* default_ssid, const system_settings_t& sys)
 {
@@ -378,30 +534,7 @@ static bool wifi_start_softap_(const system_settings_t& sys, const char* default
 {
     const char* ssid = pick_ap_ssid_(default_ssid, sys);
 
-    // netif/event loop (idempotent)
-    esp_err_t err = esp_netif_init();
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "esp_netif_init failed: %s", esp_err_to_name(err));
-        return false;
-    }
-    err = esp_event_loop_create_default();
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "event_loop_create_default failed: %s", esp_err_to_name(err));
-        return false;
-    }
-
-    if (s_ap_netif == nullptr) {
-        s_ap_netif = esp_netif_create_default_wifi_ap();
-        if (s_ap_netif == nullptr) {
-            ESP_LOGE(TAG, "esp_netif_create_default_wifi_ap failed");
-            return false;
-        }
-    }
-
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    err = esp_wifi_init(&cfg);
-    if (err != ESP_OK && err != ESP_ERR_WIFI_INIT_STATE) {
-        ESP_LOGE(TAG, "esp_wifi_init failed: %s", esp_err_to_name(err));
+    if (!wifi_common_init_(/*need_ap=*/true, /*need_sta=*/false)) {
         return false;
     }
 
@@ -423,7 +556,7 @@ static bool wifi_start_softap_(const system_settings_t& sys, const char* default
 
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
 
-    err = esp_wifi_start();
+    esp_err_t err = esp_wifi_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_wifi_start failed: %s", esp_err_to_name(err));
         return false;
@@ -449,22 +582,7 @@ static bool wifi_start_sta_(const system_settings_t& sys)
         return false;
     }
 
-    esp_err_t err = esp_netif_init();
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "esp_netif_init failed: %s", esp_err_to_name(err));
-        return false;
-    }
-    err = esp_event_loop_create_default();
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "event_loop_create_default failed: %s", esp_err_to_name(err));
-        return false;
-    }
-    esp_netif_create_default_wifi_sta();
-
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    err = esp_wifi_init(&cfg);
-    if (err != ESP_OK && err != ESP_ERR_WIFI_INIT_STATE) {
-        ESP_LOGE(TAG, "esp_wifi_init failed: %s", esp_err_to_name(err));
+    if (!wifi_common_init_(/*need_ap=*/false, /*need_sta=*/true)) {
         return false;
     }
 
@@ -477,15 +595,83 @@ static bool wifi_start_sta_(const system_settings_t& sys)
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta_cfg));
-    err = esp_wifi_start();
+    esp_err_t err = esp_wifi_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_wifi_start failed: %s", esp_err_to_name(err));
         return false;
     }
 
+    s_wifi_started = true;
+    s_sta_reconnect_backoff_ms = 1000;
+    s_sta_reconnect_scheduled = false;
+
     err = esp_wifi_connect();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "esp_wifi_connect failed: %s", esp_err_to_name(err));
+    }
+    return true;
+}
+
+static bool wifi_start_apsta_(const system_settings_t& sys, const char* default_ssid)
+{
+    const char* ssid = pick_ap_ssid_(default_ssid, sys);
+
+    if (!wifi_common_init_(/*need_ap=*/true, /*need_sta=*/true)) {
+        return false;
+    }
+
+    wifi_config_t ap_cfg = {};
+    strncpy((char*)ap_cfg.ap.ssid, ssid, sizeof(ap_cfg.ap.ssid));
+    ap_cfg.ap.ssid[sizeof(ap_cfg.ap.ssid) - 1] = '\0';
+    ap_cfg.ap.ssid_len = (uint8_t)strlen((char*)ap_cfg.ap.ssid);
+    ap_cfg.ap.channel = 1;
+    ap_cfg.ap.max_connection = 4;
+    if (sys.ap_password[0] != '\0') {
+        strncpy((char*)ap_cfg.ap.password, sys.ap_password, sizeof(ap_cfg.ap.password));
+        ap_cfg.ap.password[sizeof(ap_cfg.ap.password) - 1] = '\0';
+        ap_cfg.ap.authmode = WIFI_AUTH_WPA2_PSK;
+    } else {
+        ap_cfg.ap.authmode = WIFI_AUTH_OPEN;
+    }
+
+    wifi_config_t sta_cfg = {};
+    strncpy((char*)sta_cfg.sta.ssid, sys.sta_ssid, sizeof(sta_cfg.sta.ssid));
+    sta_cfg.sta.ssid[sizeof(sta_cfg.sta.ssid) - 1] = '\0';
+    strncpy((char*)sta_cfg.sta.password, sys.sta_password, sizeof(sta_cfg.sta.password));
+    sta_cfg.sta.password[sizeof(sta_cfg.sta.password) - 1] = '\0';
+    sta_cfg.sta.threshold.authmode = WIFI_AUTH_OPEN;
+
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
+    if (sys.sta_ssid[0] != '\0') {
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta_cfg));
+    }
+
+    esp_err_t err = esp_wifi_start();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_wifi_start failed: %s", esp_err_to_name(err));
+        return false;
+    }
+
+    s_wifi_started = true;
+    s_sta_reconnect_backoff_ms = 1000;
+    s_sta_reconnect_scheduled = false;
+
+    if (sys.sta_ssid[0] != '\0') {
+        err = esp_wifi_connect();
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "esp_wifi_connect failed: %s", esp_err_to_name(err));
+        }
+    } else {
+        ESP_LOGW(TAG, "STA: ssid empty, APSTA will run AP only");
+    }
+
+    // Log AP IP
+    esp_netif_ip_info_t ip = {};
+    if (s_ap_netif != nullptr && esp_netif_get_ip_info(s_ap_netif, &ip) == ESP_OK) {
+        ESP_LOGI(TAG, "SoftAP: SSID='%s' ip=" IPSTR, ssid, IP2STR(&ip.ip));
+    } else {
+        ESP_LOGI(TAG, "SoftAP: SSID='%s'", ssid);
     }
     return true;
 }
@@ -518,8 +704,7 @@ void apply_system_settings(const system_settings_t& s)
     } else if (mode == WifiMode::Sta) {
         (void)wifi_start_sta_(s_system_runtime);
     } else { // ApSta
-        (void)wifi_start_softap_(s_system_runtime, s_cfg.ap_ssid_default);
-        (void)wifi_start_sta_(s_system_runtime);
+        (void)wifi_start_apsta_(s_system_runtime, s_cfg.ap_ssid_default);
     }
 }
 
@@ -706,7 +891,10 @@ static esp_err_t api_state_get_(httpd_req_t* req)
         cJSON* rb = cJSON_CreateObject();
         cJSON_AddNumberToObject(rb, "speed_pct", (double)snap.user.rainbow_speed_pct);
         cJSON_AddNumberToObject(rb, "brightness_pct", (double)snap.user.rainbow_brightness_pct);
-        cJSON_AddItemToObject(settings, "rainbow", rb);
+        cJSON_AddItemToObject(settings, "wave", rb);
+        // backward compatible alias (old UI)
+        cJSON* rb2 = cJSON_Duplicate(rb, 1);
+        cJSON_AddItemToObject(settings, "rainbow", rb2);
     }
     {
         cJSON* dd = cJSON_CreateObject();
@@ -1599,7 +1787,7 @@ static esp_err_t api_settings_post_(httpd_req_t* req)
                     r->cmd_count++;
                 }
             }
-        } else if (strcmp(m, "rainbow") == 0) {
+        } else if (strcmp(m, "wave") == 0 || strcmp(m, "rainbow") == 0) {
             add_u8(SettingsCommandType::SetRainbowSpeedPct, cJSON_GetObjectItemCaseSensitive(values, "speed_pct"));
             add_u8(SettingsCommandType::SetRainbowBrightnessPct, cJSON_GetObjectItemCaseSensitive(values, "brightness_pct"));
         } else if (strcmp(m, "dynamic_direction") == 0) {
@@ -2032,8 +2220,7 @@ bool start(const config_t& cfg)
     } else if (mode == WifiMode::Sta) {
         ok = wifi_start_sta_(s_system_runtime);
     } else { // ApSta
-        ok = wifi_start_softap_(s_system_runtime, s_cfg.ap_ssid_default);
-        ok = wifi_start_sta_(s_system_runtime) && ok;
+        ok = wifi_start_apsta_(s_system_runtime, s_cfg.ap_ssid_default);
     }
     if (!ok) {
         // Fail-safe: always provide AP access for recovery.

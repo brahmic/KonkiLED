@@ -9,6 +9,7 @@
 #include <math.h>
 
 #include "effects/dynamic_sensitivity.hpp"
+#include "util/sensitivity.hpp"
 #include "util/math.hpp"
 #include "motion/motion_tuning.hpp"
 
@@ -38,16 +39,9 @@ void Core::tick(uint32_t now_ms, uint32_t dt_ms)
         }
     }
 
-    // Smooth a single "display" value once per frame (used by dynamic modes).
-    // This is on top of IMU-side filtering and helps avoid visual flicker.
-    if (dt_ms == 0) dt_ms = 1;
-    {
-        const float target = clamp_f(v_forward_est_ / V_FORWARD_EST_MAX, -1.0f, 1.0f);
-        const float tau_ms = kVForwardDispTauMs; // bigger = smoother, smaller = snappier
-        const float a = (float)dt_ms / (tau_ms + (float)dt_ms);
-        v_forward_disp_ = v_forward_disp_ + a * (target - v_forward_disp_);
-        if (fabsf(v_forward_disp_) < 0.0005f) v_forward_disp_ = 0.0f;
-    }
+    // Обновляем motion-сигналы "для глаз" один раз на кадр (для динамических режимов).
+    // Внутри: сглаживание, envelope скорости (attack/release), hold в deadband для направления.
+    update_motion_display_(dt_ms);
 
     // Reset per-mode state on entry.
     if (settings_.mode != last_mode_) {
@@ -79,12 +73,16 @@ void Core::tick(uint32_t now_ms, uint32_t dt_ms)
             break;
         case ModeId::DynamicDirection:
             if (settings_.dyn_dir_adaptive_brightness) {
-                mode_brightness_pct = adaptive_brightness_pct(
-                    activity_,
-                    settings_.dyn_dir_sensitivity_pct,
-                    settings_.dyn_dir_min_brightness_pct,
-                    settings_.dyn_dir_max_brightness_pct,
-                    k_activity_shaper);
+                // Адаптивная яркость завязана на "скорость" (speed envelope), а не на activity.
+                // activity естественно пульсирует на толчках, что визуально даёт мигание.
+                //
+                // speed_disp_ — псевдо-скорость (0..1), сглаженная attack/release (см. motion_tuning.hpp).
+                // sensitivity — масштабирует диапазон скоростей: выше => max яркость достигается раньше.
+                const float speed_for_br = motion_idle_ ? 0.0f : speed_disp_;
+                const float s = apply_sensitivity01(
+                    speed_for_br, settings_.dyn_dir_sensitivity_pct, kSensitivityGainForward);
+                mode_brightness_pct = lerp_brightness_pct(
+                    settings_.dyn_dir_min_brightness_pct, settings_.dyn_dir_max_brightness_pct, s);
             } else {
                 mode_brightness_pct = settings_.dyn_dir_brightness_pct;
             }

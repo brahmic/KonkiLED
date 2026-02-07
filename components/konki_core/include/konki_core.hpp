@@ -61,7 +61,7 @@ typedef struct {
     konki_rgb8_t dyn_dir_color_backward;
     uint8_t dyn_dir_brightness_pct;    // 0..100
     uint8_t dyn_dir_sensitivity_pct;   // 0..100
-    bool dyn_dir_adaptive_brightness;  // if true: use min/max based on activity
+    bool dyn_dir_adaptive_brightness;  // if true: use min/max based on "speed" (motion envelope)
     uint8_t dyn_dir_min_brightness_pct; // 0..100
     uint8_t dyn_dir_max_brightness_pct; // 0..100
 
@@ -227,7 +227,15 @@ private:
     float v_forward_est_ = 0.0f; // crude forward "quasi-velocity" estimate for dynamic modes (arbitrary units)
     float v_forward_disp_ = 0.0f; // smoothed display value for dynamic modes ([-1..1] after normalization)
 
+    // Motion "display-grade" signals (для UX динамических режимов).
+    // Все параметры фильтров/порогов вынесены в `src/motion/motion_tuning.hpp` с комментариями.
+    float v_forward_color_disp_ = 0.0f; // [-1..1] направление для цвета (hold в deadband + slew)
+    float speed_disp_ = 0.0f;           // [0..1] псевдо-скорость (envelope |dir| с attack/release)
+    float activity_disp_ = 0.0f;        // [0..1] сглаженная активность (на всякий случай для будущих эффектов)
+    bool motion_idle_ = true;           // true, если считаем устройство в покое (для UI-логики)
+
     void clamp_settings_();
+    void update_motion_display_(uint32_t dt_ms);
 
     void render_static_(uint32_t n);
     void render_color_cycle_(uint32_t n, uint32_t dt_ms);

@@ -1,8 +1,21 @@
 idf_component_register(
     SRCS
         "konki_core.cpp"
+        "src/application/core_init.cpp"
+        "src/application/core_tick.cpp"
+        "src/settings/core_settings.cpp"
+        "src/motion/motion_service.cpp"
+        "src/motion/motion_display.cpp"
+        "src/effects/effect_static.cpp"
+        "src/effects/effect_color_cycle.cpp"
+        "src/effects/effect_rainbow.cpp"
+        "src/effects/effect_dynamic_direction.cpp"
+        "src/effects/effect_dynamic_speed.cpp"
+        "src/effects/effect_dynamic_brightness.cpp"
     INCLUDE_DIRS
         "include"
+    PRIV_INCLUDE_DIRS
+        "src"
     REQUIRES
         konki_platform
 )
