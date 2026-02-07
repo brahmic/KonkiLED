@@ -76,7 +76,7 @@ SPA при старте делает `GET /api/schema` и по нему стро
   "meta": { "uptime_ms": 1234567, "unix_ts": null, "unix_ts_valid": false, "settings_revision": 12 },
   "data": {
     "schema_version": 1,
-    "settings_version": 1,
+    "settings_version": 3,
     "device": {
       "model": "KonkiLED",
       "fw_version": "1.2.3",
@@ -287,6 +287,7 @@ SPA при старте делает `GET /api/schema` и по нему стро
         "params": [
           { "name": "color_forward", "title": "Цвет вперёд", "type": "color", "default": "#0060FF", "persist": "debounced" },
           { "name": "color_backward", "title": "Цвет назад", "type": "color", "default": "#FF0000", "persist": "debounced" },
+          { "name": "color_idle", "title": "Цвет покоя", "type": "color", "default": "#0060FF", "persist": "debounced" },
           { "name": "brightness_pct", "title": "Яркость", "type": "int", "min": 0, "max": 100, "step": 1, "default": 100, "unit": "pct", "persist": "debounced", "description": "Используется, когда «адаптивная яркость» выключена." },
           { "name": "sensitivity_pct", "title": "Чувствительность", "type": "int", "min": 0, "max": 100, "step": 1, "default": 60, "unit": "pct", "persist": "debounced" },
           { "name": "adaptive_brightness", "title": "Адаптивная яркость", "type": "bool", "default": false, "persist": "debounced", "description": "Если включено, яркость зависит от активности." },
@@ -339,6 +340,11 @@ SPA при старте делает `GET /api/schema` и по нему стро
         "name": "imu",
         "title": "MPU/IMU",
         "available": false
+      },
+      {
+        "name": "wifi",
+        "title": "Wi-Fi",
+        "available": true
       }
     ],
     "telemetry": [
@@ -355,6 +361,31 @@ SPA при старте делает `GET /api/schema` и по нему стро
         "type": "float",
         "unit": "g",
         "group": "imu"
+      },
+      {
+        "name": "wifi_sta_status",
+        "title": "Wi-Fi STA статус",
+        "type": "string",
+        "group": "wifi"
+      },
+      {
+        "name": "wifi_sta_message",
+        "title": "Wi-Fi STA сообщение",
+        "type": "string",
+        "group": "wifi"
+      },
+      {
+        "name": "wifi_sta_ip",
+        "title": "Wi-Fi STA IP",
+        "type": "string",
+        "group": "wifi"
+      },
+      {
+        "name": "wifi_sta_rssi",
+        "title": "Wi-Fi STA RSSI",
+        "type": "int",
+        "unit": "dBm",
+        "group": "wifi"
       }
     ]
   }
@@ -375,7 +406,7 @@ SPA при старте делает `GET /api/schema` и по нему стро
   "meta": { "uptime_ms": 2234567, "unix_ts": null, "unix_ts_valid": false, "settings_revision": 12 },
   "data": {
     "active_mode": "wave",
-    "settings_version": 1,
+    "settings_version": 3,
     "settings": {
       "global": {
         "user": {
@@ -403,7 +434,8 @@ SPA при старте делает `GET /api/schema` и по нему стро
     },
     "telemetry_groups": {
       "cpu": { "available": true },
-      "imu": { "available": false }
+      "imu": { "available": false },
+      "wifi": { "available": true }
     },
     "telemetry": {
       "cpu_temp": {
@@ -412,6 +444,30 @@ SPA при старте делает `GET /api/schema` и по нему стро
         "valid": true
       },
       "imu_acc_x": {
+        "value": null,
+        "uptime_ms": 2234500,
+        "valid": false,
+        "stale": true
+      },
+      "wifi_sta_status": {
+        "value": "disconnected",
+        "uptime_ms": 2234500,
+        "valid": true,
+        "stale": false
+      },
+      "wifi_sta_message": {
+        "value": "not connected",
+        "uptime_ms": 2234500,
+        "valid": true,
+        "stale": false
+      },
+      "wifi_sta_ip": {
+        "value": null,
+        "uptime_ms": 2234500,
+        "valid": false,
+        "stale": true
+      },
+      "wifi_sta_rssi": {
         "value": null,
         "uptime_ms": 2234500,
         "valid": false,

@@ -32,11 +32,23 @@ static constexpr bool kModeSwitchFlashEnabled = true;
 static constexpr uint32_t kModeSwitchFlashMs = 100;
 static constexpr konki_rgb8_t kModeSwitchFlashBaseColor = {255, 0, 0}; // красный
 
+// Вспышка при подключении к STA (три раза зелёным).
+static constexpr uint32_t kStaConnectFlashOnMs = 120;
+static constexpr uint32_t kStaConnectFlashOffMs = 120;
+static constexpr uint32_t kStaConnectFlashCount = 3;
+static constexpr konki_rgb8_t kStaConnectFlashBaseColor = {0, 255, 0}; // зелёный
+
 static konki_rgb8_t* s_flash_frame = NULL;
 static uint32_t s_flash_frame_capacity = 0;
 static uint32_t s_flash_until_ms = 0;
 static uint32_t s_flash_led_count = 0;
 static konki_rgb8_t s_flash_color = {255, 0, 0};
+
+static uint32_t s_sta_flash_led_count = 0;
+static uint32_t s_sta_flash_next_ms = 0;
+static uint32_t s_sta_flash_remaining = 0;
+static bool s_sta_flash_on = false;
+static konki_rgb8_t s_sta_flash_color = {0, 255, 0};
 
 static uint8_t clamp_u8(uint32_t v, uint32_t lo, uint32_t hi)
 {
@@ -84,6 +96,40 @@ static void render_flash_if_active(uint32_t now_ms)
 
     fill_frame(s_flash_frame, n, s_flash_color);
     (void)konki_platform_led_write_frame(s_flash_frame, n);
+}
+
+static void start_sta_connect_flash(uint32_t now_ms, uint32_t led_count, uint8_t max_brightness_pct)
+{
+    if (s_flash_frame == NULL || s_flash_frame_capacity == 0) return;
+    s_sta_flash_led_count = (led_count != 0) ? led_count : s_flash_frame_capacity;
+    s_sta_flash_color = scale_rgb_pct(kStaConnectFlashBaseColor, max_brightness_pct);
+    s_sta_flash_remaining = kStaConnectFlashCount * 2; // on+off = 1
+    s_sta_flash_on = false;
+    s_sta_flash_next_ms = now_ms; // стартуем сразу
+}
+
+static bool render_sta_flash_if_active(uint32_t now_ms)
+{
+    if (s_flash_frame == NULL || s_flash_frame_capacity == 0) return false;
+    if (s_sta_flash_remaining == 0) return false;
+
+    if (now_ms >= s_sta_flash_next_ms) {
+        s_sta_flash_on = !s_sta_flash_on;
+        s_sta_flash_remaining--;
+        const uint32_t dur = s_sta_flash_on ? kStaConnectFlashOnMs : kStaConnectFlashOffMs;
+        s_sta_flash_next_ms = now_ms + dur;
+    }
+
+    if (s_sta_flash_on) {
+        uint32_t n = s_sta_flash_led_count;
+        if (n == 0) n = s_flash_frame_capacity;
+        if (n > s_flash_frame_capacity) n = s_flash_frame_capacity;
+        if (n == 0) return false;
+        fill_frame(s_flash_frame, n, s_sta_flash_color);
+        (void)konki_platform_led_write_frame(s_flash_frame, n);
+        return true;
+    }
+    return false;
 }
 
 static konki::ModeId next_mode(konki::ModeId m)
@@ -312,6 +358,12 @@ extern "C" void app_main(void)
         // Цикл эффекта (30–60 FPS): рендер + вывод на ленту.
         const uint32_t now_ms = konki_platform_now_ms();
 
+        // Событие: STA подключилась (получен IP) — три раза моргнуть зелёным.
+        if (konki::web::take_sta_connected_event()) {
+            const konki::user_settings_t s = core.settings_snapshot();
+            start_sta_connect_flash(now_ms, s.led_count, s.max_brightness_pct);
+        }
+
         // CPU temp sampling (slow)
         if (tsens != NULL && (now_ms - last_cpu_temp_ms) >= 1000) {
             float t = 0.0f;
@@ -414,7 +466,9 @@ extern "C" void app_main(void)
             last_effect_ms = now_ms;
 
             // Если активна вспышка — временно переопределяем вывод на ленту.
-            if (kModeSwitchFlashEnabled && s_flash_until_ms != 0 && now_ms < s_flash_until_ms && s_flash_frame != NULL) {
+            if (render_sta_flash_if_active(now_ms)) {
+                // приоритет: STA flash
+            } else if (kModeSwitchFlashEnabled && s_flash_until_ms != 0 && now_ms < s_flash_until_ms && s_flash_frame != NULL) {
                 render_flash_if_active(now_ms);
             } else {
                 core.tick(now_ms, dt_ms);

@@ -18,7 +18,7 @@
 namespace konki::web {
 
 static constexpr uint32_t kSchemaVersion = 1;
-static constexpr uint32_t kSettingsVersion = 2;
+static constexpr uint32_t kSettingsVersion = 3;
 
 // Max number of settings commands produced by a single HTTP request.
 static constexpr uint32_t kMaxCommandsPerRequest = 24;
@@ -130,6 +130,10 @@ bool start(const config_t& cfg);
 
 // Update the current snapshot (called from app loop).
 void update_snapshot(const snapshot_t& snap);
+
+// One-shot event: STA connected (got IP).
+// Returns true once per connection event.
+bool take_sta_connected_event();
 
 // Called from app loop to finish an async HTTP request with a JSON response.
 void reply_ok(request_t* req, uint32_t settings_revision, PersistPolicy persist);

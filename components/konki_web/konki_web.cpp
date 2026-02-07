@@ -370,6 +370,54 @@ static bool s_sta_reconnect_scheduled = false;
 static uint32_t s_sta_reconnect_backoff_ms = 1000;
 static portMUX_TYPE s_wifi_lock = portMUX_INITIALIZER_UNLOCKED;
 
+// STA status for UI (schema/state).
+static bool s_sta_connected = false;
+static bool s_sta_connected_event = false;
+static char s_sta_ip[16] = {0};
+static int s_sta_rssi = 0;
+static char s_sta_status[24] = "disconnected";
+static char s_sta_message[96] = "not connected";
+
+static void sta_status_set_(const char* status,
+                            const char* message,
+                            const char* ip,
+                            int rssi,
+                            bool connected,
+                            bool raise_event)
+{
+    portENTER_CRITICAL(&s_wifi_lock);
+    s_sta_connected = connected;
+    if (status != nullptr) {
+        strncpy(s_sta_status, status, sizeof(s_sta_status));
+        s_sta_status[sizeof(s_sta_status) - 1] = '\0';
+    }
+    if (message != nullptr) {
+        strncpy(s_sta_message, message, sizeof(s_sta_message));
+        s_sta_message[sizeof(s_sta_message) - 1] = '\0';
+    }
+    if (ip != nullptr) {
+        strncpy(s_sta_ip, ip, sizeof(s_sta_ip));
+        s_sta_ip[sizeof(s_sta_ip) - 1] = '\0';
+    } else {
+        s_sta_ip[0] = '\0';
+    }
+    s_sta_rssi = rssi;
+    if (raise_event) {
+        s_sta_connected_event = true;
+    }
+    portEXIT_CRITICAL(&s_wifi_lock);
+}
+
+bool take_sta_connected_event()
+{
+    bool ev = false;
+    portENTER_CRITICAL(&s_wifi_lock);
+    ev = s_sta_connected_event;
+    s_sta_connected_event = false;
+    portEXIT_CRITICAL(&s_wifi_lock);
+    return ev;
+}
+
 static void sta_reconnect_timer_cb_(void* arg)
 {
     (void)arg;
@@ -423,6 +471,12 @@ static void wifi_event_handler_(void* arg, esp_event_base_t event_base, int32_t 
         if (event_id == WIFI_EVENT_STA_DISCONNECTED) {
             const wifi_event_sta_disconnected_t* ev = (const wifi_event_sta_disconnected_t*)event_data;
             ESP_LOGW(TAG, "STA disconnected (reason=%d)", ev ? (int)ev->reason : -1);
+            {
+                char msg[96];
+                const int reason = ev ? (int)ev->reason : -1;
+                snprintf(msg, sizeof(msg), "disconnected (reason=%d)", reason);
+                sta_status_set_("disconnected", msg, nullptr, 0, /*connected=*/false, /*raise_event=*/false);
+            }
             const WifiMode mode = s_system_runtime.wifi_mode;
             if ((mode == WifiMode::Sta || mode == WifiMode::ApSta) && s_system_runtime.sta_ssid[0] != '\0') {
                 schedule_sta_reconnect_();
@@ -443,8 +497,17 @@ static void wifi_event_handler_(void* arg, esp_event_base_t event_base, int32_t 
         }
         if (ev != nullptr) {
             ESP_LOGI(TAG, "STA: got ip=" IPSTR, IP2STR(&ev->ip_info.ip));
+            char ip_buf[16];
+            snprintf(ip_buf, sizeof(ip_buf), IPSTR, IP2STR(&ev->ip_info.ip));
+            int rssi = 0;
+            wifi_ap_record_t ap_info = {};
+            if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) {
+                rssi = (int)ap_info.rssi;
+            }
+            sta_status_set_("connected", "connected", ip_buf, rssi, /*connected=*/true, /*raise_event=*/true);
         } else {
             ESP_LOGI(TAG, "STA: got ip");
+            sta_status_set_("connected", "connected", nullptr, 0, /*connected=*/true, /*raise_event=*/true);
         }
         return;
     }
@@ -579,6 +642,7 @@ static bool wifi_start_sta_(const system_settings_t& sys)
 {
     if (sys.sta_ssid[0] == '\0') {
         ESP_LOGW(TAG, "STA: ssid empty, skip");
+        sta_status_set_("disconnected", "sta ssid not set", nullptr, 0, /*connected=*/false, /*raise_event=*/false);
         return false;
     }
 
@@ -608,6 +672,9 @@ static bool wifi_start_sta_(const system_settings_t& sys)
     err = esp_wifi_connect();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "esp_wifi_connect failed: %s", esp_err_to_name(err));
+        sta_status_set_("disconnected", "sta connect failed", nullptr, 0, /*connected=*/false, /*raise_event=*/false);
+    } else {
+        sta_status_set_("connecting", "connecting", nullptr, 0, /*connected=*/false, /*raise_event=*/false);
     }
     return true;
 }
@@ -661,9 +728,13 @@ static bool wifi_start_apsta_(const system_settings_t& sys, const char* default_
         err = esp_wifi_connect();
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "esp_wifi_connect failed: %s", esp_err_to_name(err));
+            sta_status_set_("disconnected", "sta connect failed", nullptr, 0, /*connected=*/false, /*raise_event=*/false);
+        } else {
+            sta_status_set_("connecting", "connecting", nullptr, 0, /*connected=*/false, /*raise_event=*/false);
         }
     } else {
         ESP_LOGW(TAG, "STA: ssid empty, APSTA will run AP only");
+        sta_status_set_("disconnected", "sta ssid not set", nullptr, 0, /*connected=*/false, /*raise_event=*/false);
     }
 
     // Log AP IP
@@ -829,6 +900,39 @@ static char* http_read_body_(httpd_req_t* req, int* out_len)
     return buf;
 }
 
+static void sta_status_get_(bool* connected_out,
+                            char* status_out,
+                            size_t status_cap,
+                            char* message_out,
+                            size_t message_cap,
+                            char* ip_out,
+                            size_t ip_cap,
+                            int* rssi_out)
+{
+    if (connected_out) *connected_out = false;
+    if (status_out && status_cap > 0) status_out[0] = '\0';
+    if (message_out && message_cap > 0) message_out[0] = '\0';
+    if (ip_out && ip_cap > 0) ip_out[0] = '\0';
+    if (rssi_out) *rssi_out = 0;
+
+    portENTER_CRITICAL(&s_wifi_lock);
+    if (connected_out) *connected_out = s_sta_connected;
+    if (status_out && status_cap > 0) {
+        strncpy(status_out, s_sta_status, status_cap);
+        status_out[status_cap - 1] = '\0';
+    }
+    if (message_out && message_cap > 0) {
+        strncpy(message_out, s_sta_message, message_cap);
+        message_out[message_cap - 1] = '\0';
+    }
+    if (ip_out && ip_cap > 0) {
+        strncpy(ip_out, s_sta_ip, ip_cap);
+        ip_out[ip_cap - 1] = '\0';
+    }
+    if (rssi_out) *rssi_out = s_sta_rssi;
+    portEXIT_CRITICAL(&s_wifi_lock);
+}
+
 // ---- API: GET /api/state ----
 
 static esp_err_t api_state_get_(httpd_req_t* req)
@@ -898,11 +1002,13 @@ static esp_err_t api_state_get_(httpd_req_t* req)
     }
     {
         cJSON* dd = cJSON_CreateObject();
-        char c1[8], c2[8];
+        char c1[8], c2[8], c3[8];
         color_to_hex(c1, snap.user.dyn_dir_color_forward);
         color_to_hex(c2, snap.user.dyn_dir_color_backward);
+        color_to_hex(c3, snap.user.dyn_dir_color_idle);
         cJSON_AddStringToObject(dd, "color_forward", c1);
         cJSON_AddStringToObject(dd, "color_backward", c2);
+        cJSON_AddStringToObject(dd, "color_idle", c3);
         cJSON_AddNumberToObject(dd, "brightness_pct", (double)snap.user.dyn_dir_brightness_pct);
         cJSON_AddNumberToObject(dd, "sensitivity_pct", (double)snap.user.dyn_dir_sensitivity_pct);
         cJSON_AddBoolToObject(dd, "adaptive_brightness", snap.user.dyn_dir_adaptive_brightness);
@@ -959,6 +1065,9 @@ static esp_err_t api_state_get_(httpd_req_t* req)
         cJSON* imu = cJSON_CreateObject();
         cJSON_AddBoolToObject(imu, "available", snap.caps.has_imu);
         cJSON_AddItemToObject(tg, "imu", imu);
+        cJSON* wifi = cJSON_CreateObject();
+        cJSON_AddBoolToObject(wifi, "available", true);
+        cJSON_AddItemToObject(tg, "wifi", wifi);
     }
     cJSON_AddItemToObject(data, "telemetry_groups", tg);
 
@@ -999,6 +1108,55 @@ static esp_err_t api_state_get_(httpd_req_t* req)
             cJSON_AddBoolToObject(ax, "stale", true);
         }
         cJSON_AddItemToObject(telem, "imu_acc_x", ax);
+    }
+    {
+        bool sta_connected = false;
+        char sta_status[24];
+        char sta_msg[96];
+        char sta_ip[16];
+        int sta_rssi = 0;
+        sta_status_get_(&sta_connected, sta_status, sizeof(sta_status),
+                        sta_msg, sizeof(sta_msg), sta_ip, sizeof(sta_ip), &sta_rssi);
+
+        cJSON* st = cJSON_CreateObject();
+        cJSON_AddStringToObject(st, "value", sta_status);
+        cJSON_AddNumberToObject(st, "uptime_ms", (double)now_ms);
+        cJSON_AddBoolToObject(st, "valid", true);
+        cJSON_AddBoolToObject(st, "stale", false);
+        cJSON_AddItemToObject(telem, "wifi_sta_status", st);
+
+        cJSON* msg = cJSON_CreateObject();
+        cJSON_AddStringToObject(msg, "value", sta_msg);
+        cJSON_AddNumberToObject(msg, "uptime_ms", (double)now_ms);
+        cJSON_AddBoolToObject(msg, "valid", true);
+        cJSON_AddBoolToObject(msg, "stale", false);
+        cJSON_AddItemToObject(telem, "wifi_sta_message", msg);
+
+        cJSON* ip = cJSON_CreateObject();
+        if (sta_connected && sta_ip[0] != '\0') {
+            cJSON_AddStringToObject(ip, "value", sta_ip);
+            cJSON_AddBoolToObject(ip, "valid", true);
+            cJSON_AddBoolToObject(ip, "stale", false);
+        } else {
+            cJSON_AddNullToObject(ip, "value");
+            cJSON_AddBoolToObject(ip, "valid", false);
+            cJSON_AddBoolToObject(ip, "stale", true);
+        }
+        cJSON_AddNumberToObject(ip, "uptime_ms", (double)now_ms);
+        cJSON_AddItemToObject(telem, "wifi_sta_ip", ip);
+
+        cJSON* rssi = cJSON_CreateObject();
+        if (sta_connected) {
+            cJSON_AddNumberToObject(rssi, "value", (double)sta_rssi);
+            cJSON_AddBoolToObject(rssi, "valid", true);
+            cJSON_AddBoolToObject(rssi, "stale", false);
+        } else {
+            cJSON_AddNullToObject(rssi, "value");
+            cJSON_AddBoolToObject(rssi, "valid", false);
+            cJSON_AddBoolToObject(rssi, "stale", true);
+        }
+        cJSON_AddNumberToObject(rssi, "uptime_ms", (double)now_ms);
+        cJSON_AddItemToObject(telem, "wifi_sta_rssi", rssi);
     }
     cJSON_AddItemToObject(data, "telemetry", telem);
 
@@ -1306,6 +1464,7 @@ static esp_err_t api_schema_get_(httpd_req_t* req)
         cJSON* params = cJSON_CreateArray();
         json_add_param_color_(params, "color_forward", "Цвет вперёд", nullptr, "#0060FF", "debounced");
         json_add_param_color_(params, "color_backward", "Цвет назад", nullptr, "#FF0000", "debounced");
+        json_add_param_color_(params, "color_idle", "Цвет покоя", "Цвет, который показывается в покое (когда устройство не движется).", "#0060FF", "debounced");
         json_add_param_int_(params,
                             "brightness_pct",
                             "Яркость",
@@ -1329,7 +1488,7 @@ static esp_err_t api_schema_get_(httpd_req_t* req)
         json_add_param_bool_(params,
                              "adaptive_brightness",
                              "Адаптивная яркость",
-                             "Если включено, яркость зависит от активности: при активном движении растёт до максимума, при отсутствии движения падает до минимума.",
+                             "Если включено, яркость зависит от скорости: при движении растёт до максимума, в покое падает до минимума.",
                              false,
                              "debounced");
         json_add_param_int_(params,
@@ -1433,6 +1592,12 @@ static esp_err_t api_schema_get_(httpd_req_t* req)
         cJSON_AddStringToObject(imu, "title", "MPU/IMU");
         cJSON_AddBoolToObject(imu, "available", snap.caps.has_imu);
         cJSON_AddItemToArray(tg, imu);
+
+        cJSON* wifi = cJSON_CreateObject();
+        cJSON_AddStringToObject(wifi, "name", "wifi");
+        cJSON_AddStringToObject(wifi, "title", "Wi-Fi");
+        cJSON_AddBoolToObject(wifi, "available", true);
+        cJSON_AddItemToArray(tg, wifi);
     }
     cJSON_AddItemToObject(data, "telemetry_groups", tg);
 
@@ -1453,6 +1618,35 @@ static esp_err_t api_schema_get_(httpd_req_t* req)
         cJSON_AddStringToObject(imu_ax, "unit", "g");
         cJSON_AddStringToObject(imu_ax, "group", "imu");
         cJSON_AddItemToArray(telemetry, imu_ax);
+
+        cJSON* sta_status = cJSON_CreateObject();
+        cJSON_AddStringToObject(sta_status, "name", "wifi_sta_status");
+        cJSON_AddStringToObject(sta_status, "title", "Wi-Fi STA статус");
+        cJSON_AddStringToObject(sta_status, "type", "string");
+        cJSON_AddStringToObject(sta_status, "group", "wifi");
+        cJSON_AddItemToArray(telemetry, sta_status);
+
+        cJSON* sta_msg = cJSON_CreateObject();
+        cJSON_AddStringToObject(sta_msg, "name", "wifi_sta_message");
+        cJSON_AddStringToObject(sta_msg, "title", "Wi-Fi STA сообщение");
+        cJSON_AddStringToObject(sta_msg, "type", "string");
+        cJSON_AddStringToObject(sta_msg, "group", "wifi");
+        cJSON_AddItemToArray(telemetry, sta_msg);
+
+        cJSON* sta_ip = cJSON_CreateObject();
+        cJSON_AddStringToObject(sta_ip, "name", "wifi_sta_ip");
+        cJSON_AddStringToObject(sta_ip, "title", "Wi-Fi STA IP");
+        cJSON_AddStringToObject(sta_ip, "type", "string");
+        cJSON_AddStringToObject(sta_ip, "group", "wifi");
+        cJSON_AddItemToArray(telemetry, sta_ip);
+
+        cJSON* sta_rssi = cJSON_CreateObject();
+        cJSON_AddStringToObject(sta_rssi, "name", "wifi_sta_rssi");
+        cJSON_AddStringToObject(sta_rssi, "title", "Wi-Fi STA RSSI");
+        cJSON_AddStringToObject(sta_rssi, "type", "int");
+        cJSON_AddStringToObject(sta_rssi, "unit", "dBm");
+        cJSON_AddStringToObject(sta_rssi, "group", "wifi");
+        cJSON_AddItemToArray(telemetry, sta_rssi);
     }
     cJSON_AddItemToObject(data, "telemetry", telemetry);
 
@@ -1752,6 +1946,9 @@ static esp_err_t api_settings_post_(httpd_req_t* req)
                 case SettingsCommandType::SetDynamicDirectionColorBackward:
                     r->cmds[r->cmd_count].dyn_dir_color_backward = c;
                     break;
+                case SettingsCommandType::SetDynamicDirectionColorIdle:
+                    r->cmds[r->cmd_count].dyn_dir_color_idle = c;
+                    break;
                 case SettingsCommandType::SetDynamicBrightnessColor:
                     r->cmds[r->cmd_count].dyn_brightness_color = c;
                     break;
@@ -1793,6 +1990,7 @@ static esp_err_t api_settings_post_(httpd_req_t* req)
         } else if (strcmp(m, "dynamic_direction") == 0) {
             add_color(SettingsCommandType::SetDynamicDirectionColorForward, cJSON_GetObjectItemCaseSensitive(values, "color_forward"));
             add_color(SettingsCommandType::SetDynamicDirectionColorBackward, cJSON_GetObjectItemCaseSensitive(values, "color_backward"));
+            add_color(SettingsCommandType::SetDynamicDirectionColorIdle, cJSON_GetObjectItemCaseSensitive(values, "color_idle"));
             add_u8(SettingsCommandType::SetDynamicDirectionBrightnessPct, cJSON_GetObjectItemCaseSensitive(values, "brightness_pct"));
             add_u8(SettingsCommandType::SetDynamicDirectionSensitivityPct, cJSON_GetObjectItemCaseSensitive(values, "sensitivity_pct"));
             add_u8(SettingsCommandType::SetDynamicDirectionMinBrightnessPct, cJSON_GetObjectItemCaseSensitive(values, "min_brightness_pct"));

@@ -16,9 +16,17 @@ void Core::render_dynamic_direction_(uint32_t n, uint32_t dt_ms)
 {
     (void)dt_ms;
 
-    // Two colors for two directions; mixed in-between.
+    // Цвета для направлений + цвет покоя.
     const konki_rgb8_t c_backward = settings_.dyn_dir_color_backward;
     const konki_rgb8_t c_forward = settings_.dyn_dir_color_forward;
+    const konki_rgb8_t c_idle = settings_.dyn_dir_color_idle;
+
+    if (motion_idle_) {
+        for (uint32_t i = 0; i < n; i++) {
+            frame_[i] = c_idle;
+        }
+        return;
+    }
 
     // Направление для цвета:
     // - `v_forward_color_disp_` уже подготовлен как непрерывный сигнал [-1..1]

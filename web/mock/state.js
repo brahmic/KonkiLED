@@ -2,7 +2,7 @@ const started_at = Date.now();
 
 const schema = {
     schema_version: 1,
-    settings_version: 2,
+    settings_version: 3,
     device: {
         model: "KonkiLED",
         fw_version: "dev",
@@ -206,6 +206,14 @@ const schema = {
                     persist: "debounced",
                 },
                 {
+                    name: "color_idle",
+                    title: "Цвет покоя",
+                    type: "color",
+                    default: "#0060FF",
+                    description: "Цвет, когда движение отсутствует.",
+                    persist: "debounced",
+                },
+                {
                     name: "brightness_pct",
                     title: "Яркость",
                     type: "int",
@@ -234,7 +242,7 @@ const schema = {
                     title: "Адаптивная яркость",
                     type: "bool",
                     default: false,
-                    description: "Если включено, яркость зависит от активности.",
+                    description: "Если включено, яркость зависит от скорости движения.",
                     persist: "debounced",
                 },
                 {
@@ -267,16 +275,21 @@ const schema = {
     telemetry_groups: [
         { name: "cpu", title: "CPU", available: true },
         { name: "imu", title: "MPU/IMU", available: false },
+        { name: "wifi", title: "Wi-Fi", available: true },
     ],
     telemetry: [
         { name: "cpu_temp", title: "Температура CPU", type: "float", unit: "C", group: "cpu" },
         { name: "imu_acc_x", title: "Ускорение X", type: "float", unit: "g", group: "imu" },
+        { name: "wifi_sta_status", title: "Wi-Fi STA статус", type: "string", group: "wifi" },
+        { name: "wifi_sta_message", title: "Wi-Fi STA сообщение", type: "string", group: "wifi" },
+        { name: "wifi_sta_ip", title: "Wi-Fi STA IP", type: "string", group: "wifi" },
+        { name: "wifi_sta_rssi", title: "Wi-Fi STA RSSI", type: "int", unit: "dBm", group: "wifi" },
     ],
 };
 
 const state = {
     active_mode: "wave",
-    settings_version: 2,
+    settings_version: 3,
     settings: {
         global: {
             user: {
@@ -298,6 +311,7 @@ const state = {
         dynamic_direction: {
             color_forward: "#0060FF",
             color_backward: "#FF0000",
+            color_idle: "#0060FF",
             brightness_pct: 100,
             sensitivity_pct: 60,
             adaptive_brightness: false,
@@ -312,10 +326,15 @@ const state = {
     telemetry_groups: {
         cpu: { available: true },
         imu: { available: false },
+        wifi: { available: true },
     },
     telemetry: {
         cpu_temp: { value: 58.3, uptime_ms: 0, valid: true },
         imu_acc_x: { value: null, uptime_ms: 0, valid: false, stale: true },
+        wifi_sta_status: { value: "disconnected", uptime_ms: 0, valid: true, stale: false },
+        wifi_sta_message: { value: "not connected", uptime_ms: 0, valid: true, stale: false },
+        wifi_sta_ip: { value: null, uptime_ms: 0, valid: false, stale: true },
+        wifi_sta_rssi: { value: null, uptime_ms: 0, valid: false, stale: true },
     },
 };
 

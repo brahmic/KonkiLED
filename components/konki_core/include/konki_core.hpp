@@ -59,6 +59,7 @@ typedef struct {
     // DynamicDirection
     konki_rgb8_t dyn_dir_color_forward;
     konki_rgb8_t dyn_dir_color_backward;
+    konki_rgb8_t dyn_dir_color_idle;     // цвет в покое
     uint8_t dyn_dir_brightness_pct;    // 0..100
     uint8_t dyn_dir_sensitivity_pct;   // 0..100
     bool dyn_dir_adaptive_brightness;  // if true: use min/max based on "speed" (motion envelope)
@@ -100,23 +101,24 @@ enum class SettingsCommandType : uint8_t {
     // DynamicDirection
     SetDynamicDirectionColorForward = 13,
     SetDynamicDirectionColorBackward = 14,
-    SetDynamicDirectionBrightnessPct = 15,
-    SetDynamicDirectionSensitivityPct = 16,
+    SetDynamicDirectionColorIdle = 15,
+    SetDynamicDirectionBrightnessPct = 16,
+    SetDynamicDirectionSensitivityPct = 17,
 
     // DynamicSpeed
-    SetDynamicSpeedBrightnessPct = 17,
-    SetDynamicSpeedSensitivityPct = 18,
+    SetDynamicSpeedBrightnessPct = 18,
+    SetDynamicSpeedSensitivityPct = 19,
 
     // DynamicBrightnessUp/Down
-    SetDynamicBrightnessColor = 19,
-    SetDynamicBrightnessMinBrightnessPct = 20,
-    SetDynamicBrightnessMaxBrightnessPct = 21,
-    SetDynamicBrightnessSensitivityPct = 22,
+    SetDynamicBrightnessColor = 20,
+    SetDynamicBrightnessMinBrightnessPct = 21,
+    SetDynamicBrightnessMaxBrightnessPct = 22,
+    SetDynamicBrightnessSensitivityPct = 23,
 
     // DynamicDirection (adaptive brightness)
-    SetDynamicDirectionAdaptiveBrightness = 23,
-    SetDynamicDirectionMinBrightnessPct = 24,
-    SetDynamicDirectionMaxBrightnessPct = 25,
+    SetDynamicDirectionAdaptiveBrightness = 24,
+    SetDynamicDirectionMinBrightnessPct = 25,
+    SetDynamicDirectionMaxBrightnessPct = 26,
 };
 
 typedef struct {
@@ -153,6 +155,7 @@ typedef struct {
     // For DynamicDirection
     konki_rgb8_t dyn_dir_color_forward;
     konki_rgb8_t dyn_dir_color_backward;
+    konki_rgb8_t dyn_dir_color_idle;
     uint8_t dyn_dir_brightness_pct;
     uint8_t dyn_dir_sensitivity_pct;
     bool dyn_dir_adaptive_brightness;
@@ -233,6 +236,8 @@ private:
     float speed_disp_ = 0.0f;           // [0..1] псевдо-скорость (envelope |dir| с attack/release)
     float activity_disp_ = 0.0f;        // [0..1] сглаженная активность (на всякий случай для будущих эффектов)
     bool motion_idle_ = true;           // true, если считаем устройство в покое (для UI-логики)
+    uint32_t idle_enter_hold_ms_ = 0;
+    uint32_t idle_exit_hold_ms_ = 0;
 
     void clamp_settings_();
     void update_motion_display_(uint32_t dt_ms);

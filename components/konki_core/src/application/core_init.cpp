@@ -59,6 +59,7 @@ void Core::init(const konki_platform_caps_t& caps)
     // DynamicDirection defaults (MVP)
     settings_.dyn_dir_color_forward = {0, 96, 255};
     settings_.dyn_dir_color_backward = {255, 0, 0};
+    settings_.dyn_dir_color_idle = settings_.dyn_dir_color_forward;
     settings_.dyn_dir_brightness_pct = 100;
     settings_.dyn_dir_sensitivity_pct = 60;
     settings_.dyn_dir_adaptive_brightness = false;

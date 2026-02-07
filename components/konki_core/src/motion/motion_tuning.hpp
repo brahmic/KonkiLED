@@ -30,16 +30,19 @@ static constexpr float kVForwardDispZeroEps = 0.0005f;
 
 // Deadband для hold‑логики направления (|dir| < deadband → держим прошлое "устойчивое" направление).
 // Убирает дрожание около нуля (особенно при ZUPT/stationary), сохраняя плавность переходов.
-static constexpr float kDirHoldDeadband = 0.05f; // в единицах нормализованного направления [-1..1]
+static constexpr float kDirHoldDeadband = 0.08f; // в единицах нормализованного направления [-1..1]
 
-// Idle‑порог скорости: если speed_disp_ ниже этого значения, считаем что "движения нет".
-// Используется, чтобы в покое показывать предсказуемый базовый цвет (forward),
-// вместо 50/50 микса двух цветов (который часто воспринимается как "желтит").
-static constexpr float kIdleSpeedEps = 0.03f; // [0..1]
-
-// Idle‑порог активности: страховка от дребезга, если speed_disp_ "залип" чуть выше нуля.
-// Если activity_disp_ ниже этого значения — считаем, что устройство в покое.
-static constexpr float kIdleActivityEps = 0.08f; // [0..1]
+// Порог и гистерезис "покоя" (idle). Нужны, чтобы цвет не "дребезжал" на столе.
+//
+// Логика:
+// - Входим в idle, если скорость/активность ниже ENTER‑порогов некоторое время.
+// - Выходим из idle, если скорость/активность выше EXIT‑порогов некоторое время.
+static constexpr float kIdleSpeedEnter = 0.05f;    // [0..1]
+static constexpr float kIdleSpeedExit = 0.12f;     // [0..1]
+static constexpr float kIdleActivityEnter = 0.15f; // [0..1]
+static constexpr float kIdleActivityExit = 0.30f;  // [0..1]
+static constexpr uint32_t kIdleEnterHoldMs = 400;  // ms, чтобы убрать дребезг idle
+static constexpr uint32_t kIdleExitHoldMs = 60;    // ms, быстрая реакция на движение
 
 // Accel‑assist для направления:
 // Если оценка направления ещё маленькая (старт движения, короткий рывок),
@@ -47,14 +50,14 @@ static constexpr float kIdleActivityEps = 0.08f; // [0..1]
 //
 // Это особенно важно на столе/в руках: интегратор скорости может не успеть накопить значение,
 // а пользователь ожидает, что резкое движение даст заметную реакцию.
-static constexpr float kDirAccelAssistMaxAbsDir = 0.20f; // если |dir| меньше — разрешаем assist
-static constexpr float kDirAccelDeadzoneG = 0.03f;       // игнорируем шум/дрейф (g)
+static constexpr float kDirAccelAssistMaxAbsDir = 0.15f; // если |dir| меньше — разрешаем assist
+static constexpr float kDirAccelDeadzoneG = 0.05f;       // игнорируем шум/дрейф (g)
 static constexpr float kDirAccelNormG = 0.20f;           // |a_forward_g_| ~= 0.20g -> |dir| ~= 1.0
 
 // Ограничение скорости изменения “направления для цвета” (slew‑rate).
 // Слишком маленькое значение даст заметный лаг при смене направления.
 // Слишком большое — больше пропустит резкие скачки/шум.
-static constexpr float kDirColorSlewPerSec = 10.0f; // единиц [-1..1] в секунду
+static constexpr float kDirColorSlewPerSec = 16.0f; // единиц [-1..1] в секунду
 
 // “Скорость” для адаптивной яркости: envelope |dir| с attack/release.
 // Attack — как быстро яркость растёт при разгоне/толчке.

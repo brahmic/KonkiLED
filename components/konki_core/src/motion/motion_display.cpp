@@ -78,13 +78,47 @@ void Core::update_motion_display_(uint32_t dt_ms)
     //   а смену направления делаем плавно (slew‑rate), без скачков.
     float color_target = v_forward_disp_;
 
-    const bool idle = is_stationary_ || (speed_disp_ < kIdleSpeedEps && activity_disp_ < kIdleActivityEps);
-    motion_idle_ = idle;
-    if (idle) {
-        // В покое направление "неопределено". Вместо 50/50 микса (часто выглядит как "желтит")
-        // делаем предсказуемый базовый цвет: forward.
-        color_target = 1.0f;
-    } else if (fabsf(color_target) < kDirAccelAssistMaxAbsDir) {
+    // --- Idle‑гистерезис (вход/выход из покоя) ---
+    //
+    // Нужен, чтобы избежать дребезга цвета на столе и при микрошуме IMU.
+    // Для устойчивости используем и "сырую" activity_, и сглаженную activity_disp_.
+    // Если обе низкие — это реальный покой, а не случайный провал фильтра.
+    const float activity_min = (activity_ < activity_disp_) ? activity_ : activity_disp_;
+    const bool idle_enter = is_stationary_ ||
+        (speed_disp_ < kIdleSpeedEnter && activity_min < kIdleActivityEnter);
+    const bool idle_exit = (speed_disp_ > kIdleSpeedExit || activity_min > kIdleActivityExit);
+
+    if (motion_idle_) {
+        if (idle_exit) {
+            idle_exit_hold_ms_ += dt_ms;
+            if (idle_exit_hold_ms_ >= kIdleExitHoldMs) {
+                motion_idle_ = false;
+                idle_exit_hold_ms_ = 0;
+                idle_enter_hold_ms_ = 0;
+            }
+        } else {
+            idle_exit_hold_ms_ = 0;
+        }
+    } else {
+        if (idle_enter) {
+            idle_enter_hold_ms_ += dt_ms;
+            if (idle_enter_hold_ms_ >= kIdleEnterHoldMs) {
+                motion_idle_ = true;
+                idle_enter_hold_ms_ = 0;
+                idle_exit_hold_ms_ = 0;
+            }
+        } else {
+            idle_enter_hold_ms_ = 0;
+        }
+    }
+
+    if (motion_idle_) {
+        // В покое направление "неопределено".
+        // Здесь мы не вмешиваемся в цвет (он будет выбран отдельно как idle‑цвет),
+        // поэтому просто удерживаем последнее устойчивое направление.
+        color_target = v_forward_color_disp_;
+        speed_disp_ = 0.0f; // в покое считаем скорость нулевой (убирает остаточный шум)
+    } else if (!is_stationary_ && fabsf(color_target) < kDirAccelAssistMaxAbsDir) {
         // Accel‑assist: если интегральная оценка направления ещё мала (например, короткий рывок),
         // используем a_forward_g_ как "подсказку" направления, чтобы режим реагировал сразу.
         // Это не ломает плавность: дальше всё равно применяется slew‑лимитер.
@@ -97,7 +131,7 @@ void Core::update_motion_display_(uint32_t dt_ms)
         }
     }
 
-    if (!idle && fabsf(color_target) < kDirHoldDeadband) {
+    if (!motion_idle_ && fabsf(color_target) < kDirHoldDeadband) {
         // Hold‑в‑deadband: убираем дрожание около нуля и держим прошлое устойчивое направление.
         color_target = v_forward_color_disp_;
     }

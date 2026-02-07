@@ -129,7 +129,7 @@
   - `brightness_pct` (когда адаптивная яркость выключена)
   - `adaptive_brightness` (bool)
   - `min_brightness_pct`, `max_brightness_pct`
-  - `color_forward`, `color_backward`
+  - `color_forward`, `color_backward`, `color_idle`
   - `sensitivity_pct` (насколько “охотно” переходим в чистый forward/back)
 
 **Gate 5**: все 4 режима работают, без “дребезга” и без падений при кратковременном отсутствии IMU.

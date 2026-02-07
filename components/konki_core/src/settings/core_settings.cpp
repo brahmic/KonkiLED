@@ -38,6 +38,7 @@ static bool settings_equal_(const user_settings_t& a, const user_settings_t& b)
     // DynamicDirection
     if (!rgb_equal(a.dyn_dir_color_forward, b.dyn_dir_color_forward)) return false;
     if (!rgb_equal(a.dyn_dir_color_backward, b.dyn_dir_color_backward)) return false;
+    if (!rgb_equal(a.dyn_dir_color_idle, b.dyn_dir_color_idle)) return false;
     if (a.dyn_dir_brightness_pct != b.dyn_dir_brightness_pct) return false;
     if (a.dyn_dir_sensitivity_pct != b.dyn_dir_sensitivity_pct) return false;
     if (a.dyn_dir_adaptive_brightness != b.dyn_dir_adaptive_brightness) return false;
@@ -194,6 +195,10 @@ ApplyStatus Core::apply_command(const settings_command_t& cmd)
         }
         case SettingsCommandType::SetDynamicDirectionColorBackward: {
             next.dyn_dir_color_backward = cmd.dyn_dir_color_backward;
+            break;
+        }
+        case SettingsCommandType::SetDynamicDirectionColorIdle: {
+            next.dyn_dir_color_idle = cmd.dyn_dir_color_idle;
             break;
         }
         case SettingsCommandType::SetDynamicDirectionBrightnessPct: {
